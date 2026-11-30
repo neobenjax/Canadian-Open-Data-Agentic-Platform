@@ -7,23 +7,27 @@
 from candata_agent.ui.stream import (
     NODE_LABELS,
     AnalysisResult,
+    ClarificationNeeded,
     FetchedSeries,
     NodeFinished,
     NodeStarted,
     RunEvent,
     RunFinished,
     RunResult,
+    asks_for_significance,
     stream_question,
 )
 
 __all__ = [
     "NODE_LABELS",
     "AnalysisResult",
+    "ClarificationNeeded",
     "FetchedSeries",
     "NodeFinished",
     "NodeStarted",
     "RunEvent",
     "RunFinished",
     "RunResult",
+    "asks_for_significance",
     "stream_question",
 ]

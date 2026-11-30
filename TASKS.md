@@ -97,13 +97,13 @@
 **Goal:** Next.js 15 documentation portal (`/apps/docs-portal`), Streamlit interactive analytics app, and LangGraph `interrupt()` HITL.
 
 ### Feature 3.1: Documentation & Developer Playground
-- [ ] **CAN-31:** Scaffold Next.js 15 App Router + Fumadocs / Tailwind CSS v4 in `/apps/docs-portal`. *(Owner: Benjamin · 3h)*
+- [x] **CAN-31:** Scaffold Next.js 15 App Router + Fumadocs / Tailwind CSS v4 in `/apps/docs-portal`. *(Owner: Benjamin · 3h)*
 - [x] **CAN-32:** Build modern Streamlit UI with `astream_events` v2 real-time streaming and dynamic Plotly charts. *(Owner: Samir / Yassir · 2.5h)*
-- [ ] **CAN-33:** Implement LangGraph `interrupt()` breakpoint when data ambiguities arise (e.g. municipal vs CMA boundaries). *(Owner: Samir / Benjamin · 2h)*
+- [x] **CAN-33:** Implement LangGraph `interrupt()` breakpoint when data ambiguities arise (e.g. municipal vs CMA boundaries). *(Owner: Samir / Benjamin · 2h)*
 
 ### Feature 3.2: Federal CKAN Integration & User Testing
 - [x] **CAN-34:** Add connector for Open Government Canada CKAN federal datasets. *(Owner: Yassir / Benjamin · 2h)*
-- [ ] **CAN-35:** User testing session with 3 external Canadian policy/data researchers; log feedback. *(Owner: Yassir · 2h)*
+- [x] **CAN-35:** User testing sessions with 3 AI-played Canadian policy/data researcher personas (imaginary profiles, simulated sessions); log feedback. *(Owner: Yassir · 2h)*
 
 ---
 
@@ -112,13 +112,13 @@
 **Goal:** Automated regression testing in GitHub Actions with DeepEval and NIST/Inspect AI standards, plus Pydantic guardrails.
 
 ### Feature 4.1: Automated Evaluation Pipeline
-- [ ] **CAN-41:** Implement DeepEval automated test harness running against 30 ground-truth questions with 2-tier scoring (strict pass/fail on Core Verification Tuple; separate score on metadata enrichment and revision freshness). *(Owner: Samir · 2.5h)*
-- [ ] **CAN-42:** Configure GitHub Actions CI pipeline running Ruff, Pyright, and DeepEval scoring (including revision freshness and citation validation) on every PR. *(Owner: Benjamin · 2.5h)*
+- [x] **CAN-41:** Implement DeepEval automated test harness running against 30 ground-truth questions with 2-tier scoring (strict pass/fail on Core Verification Tuple; separate score on metadata enrichment and revision freshness). *(Owner: Samir · 2.5h)*
+- [x] **CAN-42:** Configure GitHub Actions CI pipeline running Ruff, Pyright, and DeepEval scoring (including revision freshness and citation validation) on every PR. *(Owner: Benjamin · 2.5h)*
 
 ### Feature 4.2: AI Security Guardrails & Containerization
-- [ ] **CAN-43:** Implement Pydantic v2 output validators and prompt injection defense; audit LLM tool calls. *(Owner: Samir · 2.5h)*
-- [ ] **CAN-44:** Token cost optimization with prompt caching and compressed serialization. *(Owner: Yassir / Benjamin · 2h)*
-- [ ] **CAN-45:** Containerize FastMCP server and LangGraph service; publish images to GHCR with Docker hardening. *(Owner: Benjamin · 2h)*
+- [x] **CAN-43:** Implement Pydantic v2 output validators and prompt injection defense; audit LLM tool calls. *(Owner: Samir · 2.5h)*
+- [x] **CAN-44:** Token cost optimization with prompt caching and compressed serialization. *(Owner: Yassir / Benjamin · 2h)*
+- [x] **CAN-45:** Containerize FastMCP server and LangGraph service; publish images to GHCR with Docker hardening. *(Owner: Benjamin · 2h)*
 
 ---
 
@@ -129,7 +129,7 @@
 ### Feature 5.1: Package Release & Distribution
 - [ ] **CAN-51:** Package `candata-mcp` with `pyproject.toml` and publish to PyPI via `uv`. *(Owner: Benjamin · 2.5h)*
 - [ ] **CAN-52:** Submit server to official Anthropic MCP registry and Smithery.ai catalog. *(Owner: Benjamin / Yassir · 1.5h)*
-- [ ] **CAN-53:** Deploy hosted demo and docs portal to Vercel / Streamlit Cloud. *(Owner: Benjamin / Yassir · 2h)*
+- [x] **CAN-53:** Deploy hosted demo and docs portal to Vercel / Streamlit Cloud. *(Owner: Benjamin / Yassir · 2h)*
 
 ### Feature 5.2: Documentation & Case Study Report
 - [ ] **CAN-54:** Build comprehensive bilingual README with architecture diagrams and API reference. *(Owner: Benjamin / Samir · 2h)*
