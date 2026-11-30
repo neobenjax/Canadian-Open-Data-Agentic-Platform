@@ -5,11 +5,11 @@
 > and the framing and manual-research comparison go elsewhere. Every figure below comes from a
 > committed run file or report, listed under [Sources](#sources).
 >
-> **The headline in the task title, "4 hours vs 12 seconds", is not measured yet.** Neither
-> side has been timed:
-> - Nobody has timed manual research.
-> - The agent's end-to-end time with its live planner can't be measured until there is an
->   API key.
+> **The headline in the task title, "4 hours vs 12 seconds", is not measured yet.** The first
+> timed try of each side (2026-11-25, PR #113) doesn't support it:
+> - **Manual:** one team member stopped without a figure on all three questions tried, after
+>   33 s to 3 min 52 s. Those are times to giving up, not times to an answer.
+> - **Agent, with its live planner:** a median of 25.9 s per question (11.1 to 41.4 s) on all 15.
 >
 > [What the numbers support](#what-the-numbers-support-and-what-they-dont) explains what's
 > missing and how to measure it.
@@ -146,7 +146,8 @@ The CAN-41 harness grades each run in two tiers, with no LLM judge:
 ### Results (4 November 2026, live StatCan and Bank of Canada data)
 
 Without an API key, the planner step was replaced by the fixed plans the UI's demo mode uses.
-Fetching, SQL and verification ran for real against the live APIs.
+Fetching, SQL and verification ran for real against the live APIs. The live planner was first
+used in the 2026-11-09 pilot, and on all 15 questions in the 2026-11-25 live run (PR #113).
 
 | Question | Tier 1 | Enrichment | Freshness | Verified by the agent | Agent time (fetch, SQL, verify) |
 |---|---|--:|--:|---|--:|
@@ -175,12 +176,14 @@ skipped.
 | Our server answers as many questions as the general one, faster, with no false claims | **Yes, with a caveat:** 11 correct and 4 partial, median 18.1 s, 0 false claims (25 November). The other arm's run is a month older, and each arm was run once |
 | Our server's citations can be trusted without checking | **No:** 25 unverified IDs. Only the agent's citation verifier checks them |
 | Our agent cites exactly the right official series and verifies them | **Yes, for 3 questions with fixed plans**; not yet for the full benchmark with a live planner |
-| "12 seconds" for the agent end to end | **Not measured.** The 0.3–0.9 s above excludes planning. A planned run needs `ANTHROPIC_API_KEY`. |
-| "4 hours" of manual research | **Not measured.** No manual research has been timed. |
+| "12 seconds" for the agent end to end | **No.** The 0.3–0.9 s above excludes planning. With the live planner (2026-11-25, PR #113) the median was 25.9 s, and four answers ended in a failed final step (#112, fixed in PR #115) |
+| "4 hours" of manual research | **Not measured.** The one timed try (PR #113) ended without a figure on every question, so there is no time to an answer yet |
 
 **Two measurements would support the headline:**
 
 1. **Agent, end to end:**
+   - Done once on 2026-11-25 (PR #113). Re-run after PRs #115 and #117 merge, since both fix
+     failures in that run.
    - Run `uv run python collaboration/benchmarks/run_agent_evals.py run` with a team API key.
    - Report the median and slowest time per question, and Tier 1 across all 15.
 2. **Manual research:**
@@ -208,11 +211,33 @@ uv run python collaboration/benchmarks/run_agent_evals.py grade collaboration/be
 - **Baseline:**
   - `collaboration/benchmarks/baseline/baseline_results_v1.md` and `.json`
   - the run files in `collaboration/benchmarks/baseline/runs/`: five from 2026-10-22, and
-    `2026-11-25_candata_mcp_claude-sonnet-5-5.jsonl` (#54, PR #114, not merged yet). Times
+    `2026-11-25_candata_mcp_claude-sonnet-5-5.jsonl` (#54, PR #114, merged 2026-11-26). Times
     are each answer's `duration_s`.
   - the hand grades in `collaboration/benchmarks/baseline/manual_overrides.json`.
 - **Agent harness:**
   - `collaboration/benchmarks/agent_evals/runs/agent_demo_live_20261104.jsonl` and its report
-    (CAN-41, PR #64, not merged yet). Times are each run's `seconds`.
+    (CAN-41, PR #64, merged 2026-11-06). Times are each run's `seconds`.
 - **Why CanData-MCP scored 3 of 15 on 22 October, and the 25 November re-run:**
   `collaboration/benchmarks/baseline/README.md`.
+- **Live run, manual and agent (2026-11-25):**
+  `collaboration/case-study/CAN_55_live_run_2026-11-25_results.md` and `_raw.json` (PR #113).
+
+## Before publishing: notes from Ben's review of PRs #110 and #113
+
+These are in the other case study files, not in this one. Fix them in the final CAN-55 pass:
+
+- [ ] **Out-of-date issue statuses** in `collaboration/case-study/README.md` and section 4 of
+  `CAN_55_user_testing_and_lessons_DRAFT.md` (PR #110). All three are closed on `main` since
+  2026-11-26:
+  - #103, closed by PR #108;
+  - #109, closed by PR #111;
+  - #54, closed by PR #114.
+- [ ] **Unsourced anecdote** in "Why this matters" in `CAN_55_framing_and_claims_DRAFT.md`
+  (PR #110): the story about wrong network parameters. Give it a source and context, or cut it.
+- [ ] **GT-15 decline text** in `CAN_55_live_run_2026-11-25_results.md` (PR #113, finding 6):
+  the agent said the Toronto series "starts in 1987". Table 34-10-0133-01 starts in 1987, but
+  the Toronto two-bedroom series (v3823103) has its first value in 1992
+  (`gta_ground_truth_v1.json`).
+- [ ] **Finding 1** in the same file (PR #113): say that the 2026-11-04 harness run used fixed
+  plans with no planner, while the 2026-11-09 pilot used the live planner. Also note that the
+  baseline re-run (PR #114) has merged.
