@@ -10,9 +10,11 @@ which period it covers, what it includes and where it came from. We tested wheth
 assistant can answer questions about Canadian housing and prices with figures that are exact and
 traceable.
 
-I remember an incident where incorrect network parameters produced wrong optimization figures.
-Planning and operations acted on them, and the network's KPIs were worse after the change was
-implemented.
+We saw this in our own tests. Asked how Alberta youth wages changed since 2019 after inflation,
+the page showed "All cited series verified (2 of 2)" over an inflation-adjusted change of -150.8
+points. The two series were real, but the calculation subtracted a price index level from a wage
+level. The correct gap was -10.25 points. The banner was green and the number was wrong (issue
+#101, fixed in PR #107 on 2026-11-25).
 
 ## Who this is for
 
