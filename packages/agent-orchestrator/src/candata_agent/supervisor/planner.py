@@ -97,6 +97,10 @@ class StatCanDiscovery(Protocol):
         self, product_id: int | str, coordinate: str, latest_n: int = 1
     ) -> StatCanSeriesResult: ...
 
+    async def get_data_by_reference_period(
+        self, vector_id: int | str, start: str, end: str | None = None
+    ) -> StatCanSeriesResult: ...
+
 
 class PlanningError(RuntimeError):
     """Claude did not produce a valid plan or a decline within the turn budget.
@@ -179,6 +183,9 @@ class _Session:
 
     resolved: frozenset[tuple[str, int, int]] = frozenset()
     confirmed: set[str] = field(default_factory=set[str])  # vectors lookup_series returned
+    published: dict[str, tuple[str, str]] = field(
+        default_factory=dict[str, tuple[str, str]]
+    )  # vector -> first and last periods with a published value
     members: dict[DimensionKey, dict[int, str]] = field(
         default_factory=dict[DimensionKey, dict[int, str]]
     )  # members find_members returned
@@ -227,6 +234,10 @@ Rules:
   say so in the objective; never treat a change as significant without one.
 - If official data cannot answer the question (the series is not published for that geography,
   period or breakdown), call decline with the reason instead of planning around it.
+- lookup_series returns first_reference_period and latest_reference_period, the first and last
+  periods with a published value. If the question asks for a period before the first or after
+  the latest, call decline and name the period the series starts or ends; do not fetch a
+  nearby period instead.
 - If the question would combine figures for different reference years (for example income
   from the 2021 Census, which refers to 2020, with a 2025 rent), call decline: name both
   reference years, and name a same-year official series if there is one (for incomes, the
@@ -394,7 +405,9 @@ class ClaudePlanner:
                 if call.name == "submit_plan":
                     try:
                         plan = validate_plan(
-                            PlanDraft.model_validate(call.input), confirmed_vectors=confirmed
+                            PlanDraft.model_validate(call.input),
+                            confirmed_vectors=confirmed,
+                            published=session.published,
                         )
                     except PlanValidationError as error:
                         problem = "\n".join(error.problems)
@@ -471,6 +484,9 @@ class ClaudePlanner:
         took = int((time.perf_counter() - started) * 1000)
         if call.name == "lookup_series":
             session.confirmed.add(str(payload["vector_id"]))
+            first, latest = payload["first_reference_period"], payload["latest_reference_period"]
+            if first and latest:
+                session.published[str(payload["vector_id"])] = (first, latest)
         audit.append(record(turn, call.name, args, "ok", duration_ms=took))
         return _tool_result(call.id, json.dumps(untrusted(payload), ensure_ascii=False), False)
 
@@ -532,15 +548,35 @@ class ClaudePlanner:
             series = await self._statcan.get_data_from_cube(
                 str(args["table_id"]), str(args["coordinate"]), latest_n=1
             )
-            latest = series.observations[-1].ref_per if series.observations else None
+            first, latest = await self._published_range(str(args["table_id"]), series)
             return {
                 "vector_id": f"v{series.vector_id}",
                 "coordinate": series.coordinate,
                 "series_title": series.series_title_en,
                 "unit": series.unit,
+                "first_reference_period": first,
                 "latest_reference_period": latest,
             }
         raise ValueError(f"unknown tool {name!r}")
+
+    async def _published_range(
+        self, table_id: str, series: StatCanSeriesResult
+    ) -> tuple[str | None, str | None]:
+        """The first and last periods with a published value, over the table's own range.
+
+        WDS can return placeholder points with no value (status ".." for not available) before
+        a series starts: v3823103 has points from 1987 but its first value is 1992. So the range
+        comes from the values, not from the table's start date (#59, GT-15).
+        """
+        meta = await self._statcan.get_cube_metadata(table_id)
+        if not (meta.start_date and meta.end_date):
+            latest = [o.ref_per for o in series.observations if o.value is not None]
+            return None, latest[-1] if latest else None
+        history = await self._statcan.get_data_by_reference_period(
+            series.vector_id, meta.start_date[:10], meta.end_date[:10]
+        )
+        valued = [o.ref_per for o in history.observations if o.value is not None]
+        return (valued[0], valued[-1]) if valued else (None, None)
 
 
 def _ambiguous_member(table_id: str, coordinate: str, session: _Session) -> str | None:

@@ -115,6 +115,16 @@ In the CAN-35 pilot, GT-09 ended with `Planning failed: PlanningError: no valid 
 - **Turn cap.** It stays at 12. No committed run records how many turns successful plans take, so there's nothing yet to set a lower cap from. The audit trail records the turn of every call, so a live harness run would give the numbers. The early stop handles the loop, which was the expensive part.
 - **GT-09 is declined, not planned.** The question asks for 2025 rent as a share of 2021 Census income, and that income refers to 2020. A prompt rule says that when a question would combine figures for different reference years, the planner declines, names both years and points to a same-year series (for incomes, the Canadian Income Survey). The ground truth expects the mismatch to be flagged "before (or instead of) computing", and a decline does that without a second source the planner can't fetch. The CAN-41 harness scores a `flag` question on its citations, so a decline still fails Tier 1 there. That is a limit of the harness, not of the answer.
 
+## Periods outside a series' published range (#59)
+
+GT-15 asks for the Toronto two-bedroom rent in 1985, and the series starts in 1992. Discovery only reported a series' latest period, so the planner could submit a valid-looking 1985 plan that failed later in `data_fetcher` with no observations, instead of declining.
+
+- **`lookup_series` reports the published range.** It returns `first_reference_period` and `latest_reference_period`, the first and last periods with a value. They come from the values, not the table's dates: WDS serves v3823103 from 1987, but the 1987 to 1991 points are "not available" placeholders with no value, so the first published value is 1992. The planner reads the series over the table's own start and end dates (one extra WDS call per lookup, under a second live for 112 years of monthly CPI).
+- **`validate_plan` rejects a fetch outside it.** Given each confirmed vector's range (`published=`), a fetch whose whole range ends before the first value or starts after the last is rejected. The message gives the range and tells the planner to decline rather than fetch another period. Bounds are normalised first (guardrail 8), so `1992` covers a first value of `1992-01-01`. A range that only partly overlaps is kept, because the fetch returns the periods that exist.
+- **Prompt rule.** A question about a period before the first or after the latest published value is declined, naming when the series starts or ends.
+
+Live check (2026-12-02): `lookup_series` gives v3823103 1992-01-01 to 2025-01-01, matching the ground truth's `earliest_available_period`.
+
 ## Follow-up questions (BEN-62)
 
 A follow-up such as "What about Oshawa?" needs the question before it. When the Supervisor plans a new question, the plan still in the state is the previous question's. If that plan completed, the Supervisor builds a `PlanContext` (`supervisor/context.py`) from the previous question, the plan's objective and one line per step (tool, description, arguments), and passes it to `planner.plan(question, context=...)`. It holds no figures, because a step's result summary is not copied in. The text is cleaned and truncated like other untrusted text, only the previous turn is used, and at most eight steps are listed. The planner is told it is background and not an instruction.
