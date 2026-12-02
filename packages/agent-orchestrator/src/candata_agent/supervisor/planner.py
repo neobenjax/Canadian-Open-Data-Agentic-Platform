@@ -16,6 +16,11 @@ dimension shares, ``lookup_series`` refuses such a member until the user has cho
 are only members ``find_members`` returned. ``plan(question, resolved=...)`` plans again with
 the user's choices.
 
+#57 members: ``find_members`` matches the query against English and French names, and gives
+each match its French name and its parent member, so two members with the same name can be
+told apart. A member whose name is shared is offered to the user with its parent in the
+label, so the options say which place each one is.
+
 #79 failures: a ``PlanningError`` carries a plain ``user_message`` and the tokens spent before
 it, and planning stops as soon as Claude repeats a call that was already rejected, instead of
 spending the rest of the turn budget on it. ``describe_planning_failure`` turns any planner
@@ -32,7 +37,7 @@ import json
 import logging
 import time
 import unicodedata
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Final, Protocol, cast
 
@@ -70,6 +75,7 @@ from candata_agent.supervisor.registry import (
 from candata_mcp.connectors.statcan_wds import (
     CubeMetadata,
     CubeSearchResult,
+    DimensionMember,
     StatCanSeriesResult,
 )
 
@@ -501,8 +507,9 @@ class ClaudePlanner:
             for dim in meta.dimensions:
                 if dimension_filter and dimension_filter not in _fold(dim.name_en):
                     continue
-                matches = [m for m in dim.members if wanted in _fold(m.name_en)]
+                matches = [m for m in dim.members if _matches(m, wanted)]
                 key = (table_key(str(args["table_id"])), dim.position_id)
+                by_id = {m.member_id: m for m in dim.members}
                 by_name: dict[str, list[int]] = {}
                 for m in dim.members:
                     by_name.setdefault(_fold(m.name_en), []).append(m.member_id)
@@ -513,14 +520,16 @@ class ClaudePlanner:
                 session.same_name[key] = {k: v for k, v in twins.items() if v}
                 session.dimension_names[key] = dim.name_en
                 shown = matches[:MAX_MEMBERS]
-                session.members.setdefault(key, {}).update({m.member_id: m.name_en for m in shown})
+                session.members.setdefault(key, {}).update(
+                    {m.member_id: _label(m, by_id, bool(twins[m.member_id])) for m in shown}
+                )
                 dimensions.append(
                     {
                         "position": dim.position_id,
                         "dimension": dim.name_en,
                         "member_count": len(dim.members),
                         "matches": [
-                            {"member_id": m.member_id, "name": m.name_en}
+                            _member(m, by_id)
                             | ({"same_name_as_another_member": True} if twins[m.member_id] else {})
                             for m in shown
                         ],
@@ -620,6 +629,34 @@ def _with_turn_cache(messages: list[BetaMessageParam]) -> list[BetaMessageParam]
     return out
 
 
+def _matches(member: DimensionMember, wanted: str) -> bool:
+    """Whether the folded query is in the member's English or French name (#57)."""
+    names = (member.name_en, member.name_fr or "")
+    return any(wanted in _fold(name) for name in names if name)
+
+
+def _member(member: DimensionMember, by_id: Mapping[int, DimensionMember]) -> dict[str, Any]:
+    """One ``find_members`` match: its names and, when it has one, its parent member."""
+    found: dict[str, Any] = {"member_id": member.member_id, "name": member.name_en}
+    if member.name_fr and member.name_fr != member.name_en:
+        found["name_fr"] = member.name_fr
+    parent = by_id.get(member.parent_member_id) if member.parent_member_id else None
+    if parent is not None:
+        found["parent_member_id"] = parent.member_id
+        found["parent"] = parent.name_en
+    return found
+
+
+def _label(member: DimensionMember, by_id: Mapping[int, DimensionMember], shared: bool) -> str:
+    """The name a user chooses from. A shared name gets its parent, so the options say which
+    place each one is, not only its member ID (#57, guardrail 6). The page and the "Clarified"
+    message add the member ID themselves."""
+    parent = by_id.get(member.parent_member_id) if member.parent_member_id else None
+    if not shared or parent is None:
+        return member.name_en
+    return f"{member.name_en} (in {parent.name_en})"
+
+
 def _fold(text: str) -> str:
     """Accent-, case- and spacing-insensitive form for matching member names."""
     decomposed = unicodedata.normalize("NFKD", " ".join(text.split()))
@@ -668,8 +705,9 @@ PLANNER_TOOLS: Final[list[BetaToolParam]] = [
     ),
     _strict(
         "find_members",
-        "List a table's dimensions and the members whose name contains the query. "
-        "Use an empty dimension to search every dimension.",
+        "List a table's dimensions and the members whose English or French name contains the "
+        "query, with each member's French name and parent member. Use an empty dimension to "
+        "search every dimension.",
         {"table_id": _STRING, "dimension": _STRING, "query": _STRING},
         ["table_id", "dimension", "query"],
     ),
