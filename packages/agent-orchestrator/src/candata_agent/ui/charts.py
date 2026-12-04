@@ -57,7 +57,7 @@ RESULT_METRICS: Final = {
     "calendar_year_aggregation": ResultMetric(
         "cal_year", "aggregated_total", "Calendar-year total"
     ),
-    "percentage_point_spread": ResultMetric("obs_date", "spread_pp", "Spread (percentage points)"),
+    "percentage_point_spread": ResultMetric("obs_date", "spread_pp", "Spread"),
     "real_wage_change": ResultMetric("obs_date", "real_wage_change_pct", "Real wage change (%)"),
     "change_vs_standard_error": ResultMetric(
         "obs_date", "change_in_se", "Change in standard errors (beyond ±1 = significant at 68%)"
@@ -148,7 +148,58 @@ def series_figure(series: Sequence[FetchedSeries]) -> go.Figure | None:
     return fig
 
 
-def result_figure(analyses: Sequence[AnalysisResult]) -> go.Figure | None:
+def spread_axis_title(unit: str | None) -> str:
+    """Y-axis title for ``percentage_point_spread`` derived from the input series unit (#102).
+
+    A unit is used only when every input has the same known unit (or both are percent changes):
+    percent or rate inputs show ``Spread (percentage points)``, and other known units (such as
+    ``Years``) show ``Spread (<unit>)`` (e.g. ``Spread (years)``). If any input's unit is unknown
+    or the units differ, the label is plain ``Spread``.
+    """
+    cleaned = (unit or "").strip()
+    if not cleaned:
+        return "Spread"
+    lower = cleaned.lower()
+    if (
+        "%" in lower
+        or "percent" in lower
+        or "per cent" in lower
+        or lower in ("pp", "percentage point", "percentage points", "rate")
+    ):
+        return "Spread (percentage points)"
+    if cleaned.isalpha() and cleaned[0].isupper() and cleaned[1:].islower():
+        cleaned = cleaned.lower()
+    return f"Spread ({plain(cleaned)})"
+
+
+def _spread_unit(analyses: Sequence[AnalysisResult], series: Sequence[FetchedSeries]) -> str | None:
+    """Resolve one common input unit for ``percentage_point_spread`` analyses, or None."""
+    meta_units: list[str] = []
+    for analysis in analyses:
+        meta = analysis.artifact.metadata
+        unit = meta.get("unit")
+        if isinstance(unit, str) and unit.strip():
+            meta_units.append(unit.strip())
+        elif meta.get("compare") == "change":
+            meta_units.append("percent")
+    if meta_units:
+        return meta_units[0] if len({u.lower() for u in meta_units}) == 1 else None
+
+    if not series:
+        return None
+    cited_ids = {c.core.vector_id for a in analyses for c in a.artifact.citations} | {
+        a.artifact.source_series_id for a in analyses if a.artifact.source_series_id
+    }
+    matched = [s for s in series if s.source in cited_ids] or list(series)
+    units = [s.unit.strip() if s.unit else "" for s in matched]
+    if not units or any(not u for u in units):
+        return None
+    return units[0] if len({u.lower() for u in units}) == 1 else None
+
+
+def result_figure(
+    analyses: Sequence[AnalysisResult], *, series: Sequence[FetchedSeries] = ()
+) -> go.Figure | None:
     """One chart of the headline metric when every analysis is the same time-series recipe.
 
     A comparison (GT-12: the same recipe on two series) becomes grouped bars, one colour per
@@ -157,7 +208,8 @@ def result_figure(analyses: Sequence[AnalysisResult]) -> go.Figure | None:
     recipes = {a.recipe for a in analyses}
     if len(recipes) != 1:
         return None
-    metric = RESULT_METRICS.get(recipes.pop())
+    recipe = recipes.pop()
+    metric = RESULT_METRICS.get(recipe)
     if metric is None:
         return None
     fig = go.Figure()
@@ -184,9 +236,14 @@ def result_figure(analyses: Sequence[AnalysisResult]) -> go.Figure | None:
         )
     if not fig.data:
         return None
+    y_title = (
+        spread_axis_title(_spread_unit(analyses, series))
+        if recipe == "percentage_point_spread"
+        else metric.title
+    )
     fig.update_layout(barmode="group", bargap=0.45, bargroupgap=0.08)
     fig.update_xaxes(type="category")
-    fig.update_yaxes(title_text=metric.title, zeroline=True, zerolinewidth=1)
+    fig.update_yaxes(title_text=y_title, zeroline=True, zerolinewidth=1)
     _style(fig, height=340)
     _note_cut(fig, min(len(analyses), MAX_SERIES), len(analyses), "results")
     return fig

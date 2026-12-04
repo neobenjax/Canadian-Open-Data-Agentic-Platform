@@ -14,12 +14,14 @@ import pytest_asyncio
 
 from candata_agent.checkpoint import AsyncSqliteSaver
 from candata_agent.evals import AgentRun, covers, load_benchmark, period_interval, score_core
+from candata_agent.evals.__main__ import _build_parser, _run
 from candata_agent.evals.__main__ import main as cli
-from candata_agent.evals.ground_truth import GroundTruthQuestion
+from candata_agent.evals.ground_truth import DEFAULT_GROUND_TRUTH, GroundTruthQuestion
 from candata_agent.evals.report import ENRICHMENT, FRESHNESS, TIER_1, grade, render_markdown
 from candata_agent.evals.run import read_runs, run_benchmark, write_runs
 from candata_agent.evals.scoring import score_enrichment, score_freshness
 from candata_agent.supervisor import build_agent_graph
+from candata_agent.supervisor.planner import DEFAULT_MODEL
 from candata_mcp.citation import CitationEnvelope, CoreVerificationTuple
 from tests.test_supervisor import (
     ALL_ITEMS,
@@ -267,3 +269,80 @@ def test_the_recorded_live_run_still_passes_both_tiers() -> None:
     report = grade(runs, BENCHMARK)
     assert report.tier1_passed == report.graded == 3
     assert report.mean(ENRICHMENT) == 1.0 and report.mean(FRESHNESS) == 1.0
+
+
+def test_the_cli_parser_accepts_model_and_defaults_to_none() -> None:
+    parser = _build_parser()
+    assert parser.parse_args(["run"]).model is None
+    assert parser.parse_args(["run", "--model", "claude-sonnet-4-5"]).model == "claude-sonnet-4-5"
+    assert (
+        parser.parse_args(["run", "--model", "claude-custom-20261201"]).model
+        == "claude-custom-20261201"
+    )
+
+
+def _patch_offline_run_dependencies(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Patch live clients and ClaudePlanner so ``_run`` executes offline with scripted plans."""
+    import anthropic
+
+    import candata_agent.supervisor.planner as planner_mod
+    import candata_mcp.connectors.boc_valet as valet_mod
+    import candata_mcp.connectors.statcan_wds as statcan_mod
+
+    seen_models: list[str] = []
+
+    class _AsyncFakeStatCan(FakeStatCan):
+        async def __aenter__(self) -> FakeStatCan:
+            return self
+
+        async def __aexit__(self, *_exc: object) -> None:
+            return None
+
+    class _AsyncFakeValet(FakeValet):
+        async def __aenter__(self) -> FakeValet:
+            return self
+
+        async def __aexit__(self, *_exc: object) -> None:
+            return None
+
+    class _RecordingPlanner(ScriptedPlanner):
+        def __init__(
+            self, _client: object, _statcan: object, *, model: str = DEFAULT_MODEL
+        ) -> None:
+            seen_models.append(model)
+            super().__init__(planned(GT05_DRAFT))
+
+    monkeypatch.setattr(anthropic, "AsyncAnthropic", lambda: object())
+    monkeypatch.setattr(planner_mod, "ClaudePlanner", _RecordingPlanner)
+    monkeypatch.setattr(statcan_mod, "StatCanClient", _AsyncFakeStatCan)
+    monkeypatch.setattr(valet_mod, "ValetClient", _AsyncFakeValet)
+    return seen_models
+
+
+async def test_run_passes_model_to_claude_planner_and_records_it(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    seen_models = _patch_offline_run_dependencies(monkeypatch)
+
+    default_path = await _run(["GT-05"], DEFAULT_GROUND_TRUTH, tmp_path / "default.jsonl")
+    custom_path = await _run(
+        ["GT-05"], DEFAULT_GROUND_TRUTH, tmp_path / "custom.jsonl", model="claude-sonnet-4-5"
+    )
+
+    assert seen_models == [DEFAULT_MODEL, "claude-sonnet-4-5"]
+    assert read_runs(default_path)[0].planner == f"claude:{DEFAULT_MODEL}"
+    assert read_runs(custom_path)[0].planner == "claude:claude-sonnet-4-5"
+
+
+def test_cli_run_forwards_model_flag(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    seen_models = _patch_offline_run_dependencies(monkeypatch)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
+    out = tmp_path / "cli_run.jsonl"
+
+    exit_code = cli(
+        ["run", "--only", "GT-05", "--model", "claude-custom-20261201", "--out", str(out)]
+    )
+
+    assert exit_code == 0
+    assert seen_models == ["claude-custom-20261201"]
+    assert read_runs(out)[0].planner == "claude:claude-custom-20261201"

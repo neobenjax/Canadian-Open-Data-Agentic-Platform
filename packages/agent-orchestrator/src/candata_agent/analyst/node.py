@@ -455,6 +455,7 @@ async def data_analyst_node(state: AgentState) -> dict[str, Any]:
             executed_sql = change_sql + recipe_art.sql_query
             input_citations = recipe_art.citations
             input_citation = recipe_art.citation
+            metadata.update(recipe_art.metadata)
 
         elif tool_name == "real_wage_change":
             wage_tbl = _resolve_table(

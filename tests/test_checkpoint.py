@@ -288,6 +288,177 @@ async def test_time_travel_fork_resumption_from_intermediate_checkpoint(
     assert user_contents == ["Question 1", "Alternate Question 2"]
 
 
+@pytest.mark.asyncio
+async def test_time_travel_fork_new_id_origin_metadata_and_isolation(
+    checkpointer: AsyncSqliteSaver,
+) -> None:
+    """Issue #60: arollback_to forks get a new uuid6 ID, origin metadata, and isolated state."""
+    app = _build_test_graph(checkpointer)
+    source_thread = "source_fork_origin_thread"
+    fork_thread = "fork_origin_thread"
+    source_cfg: RunnableConfig = {"configurable": {"thread_id": source_thread}}
+    fork_cfg: RunnableConfig = {"configurable": {"thread_id": fork_thread}}
+
+    # Turn 1 with nested mutable values in scratchpad
+    await app.ainvoke(
+        {
+            "session_id": "session_issue_60",
+            "thread_id": source_thread,
+            "messages": (AgentMessage(role=MessageRole.USER, content="Initial prompt"),),
+            "scratchpad": {"nested": {"tags": ["original"], "count": 1}},
+        },
+        source_cfg,
+    )
+    source_state_snap = await app.aget_state(source_cfg)
+    source_chk_id = source_state_snap.config["configurable"]["checkpoint_id"]
+
+    # Fork from turn 1 onto a new thread
+    forked_state = await checkpointer.arollback_to(
+        thread_id=source_thread,
+        target_checkpoint_id=source_chk_id,
+        new_thread_id=fork_thread,
+    )
+    assert forked_state.thread_id == fork_thread
+    assert forked_state.session_id == "session_issue_60"
+
+    # 1. Fork checkpoint has a distinct checkpoint ID from the source
+    fork_tuples = [t async for t in checkpointer.alist(fork_cfg)]
+    assert len(fork_tuples) == 1
+    fork_tuple = fork_tuples[0]
+    fork_chk_id = fork_tuple.checkpoint["id"]
+    assert fork_chk_id != source_chk_id
+    assert fork_tuple.config["configurable"]["checkpoint_id"] == fork_chk_id
+    assert fork_tuple.parent_config is None
+
+    # 2. Fork history (both alist and app.aget_state_history) records origin metadata
+    assert fork_tuple.metadata.get("source") == "fork"
+    assert fork_tuple.metadata.get("forked_from_thread_id") == source_thread
+    assert fork_tuple.metadata.get("forked_from_checkpoint_id") == source_chk_id
+
+    # Continue execution on the fork thread and verify history ordering + origin entry
+    await app.ainvoke(
+        {
+            "messages": (AgentMessage(role=MessageRole.USER, content="Fork follow-up"),),
+            "scratchpad": {"nested": {"tags": ["fork_turn_2"], "count": 2}},
+        },
+        fork_cfg,
+    )
+    fork_history = [s async for s in app.aget_state_history(fork_cfg)]
+    assert len(fork_history) >= 2
+    fork_root = fork_history[-1]
+    assert fork_root.config["configurable"]["checkpoint_id"] == fork_chk_id
+    assert fork_root.metadata.get("source") == "fork"
+    assert fork_root.metadata.get("forked_from_thread_id") == source_thread
+    assert fork_root.metadata.get("forked_from_checkpoint_id") == source_chk_id
+    # Latest checkpoint on the fork must sort strictly newer than the fork root
+    latest_fork_id = fork_history[0].config["configurable"]["checkpoint_id"]
+    assert latest_fork_id > fork_chk_id
+
+    # 3. Persisted isolation: mutating returned/loaded fork values and continuing on fork does not
+    # affect the source row stored in SQLite (in-memory copy isolation is tested separately below).
+    forked_state.scratchpad["nested"]["tags"].append("mutated_in_memory")
+    fork_tuple.checkpoint["channel_values"]["scratchpad"]["nested"]["tags"].append("mutated_tuple")
+    fork_tuple.checkpoint["channel_versions"]["__extra__"] = "999"
+
+    source_tuple_after = await checkpointer.aget_tuple(
+        {"configurable": {"thread_id": source_thread, "checkpoint_id": source_chk_id}}
+    )
+    assert source_tuple_after is not None
+    assert source_tuple_after.checkpoint["id"] == source_chk_id
+    assert source_tuple_after.checkpoint["channel_values"]["thread_id"] == source_thread
+    assert source_tuple_after.checkpoint["channel_values"]["scratchpad"]["nested"] == {
+        "tags": ["original"],
+        "count": 1,
+    }
+    assert "__extra__" not in source_tuple_after.checkpoint["channel_versions"]
+    source_state_after = await checkpointer.aget_state(source_cfg)
+    assert source_state_after is not None
+    assert [m.content for m in source_state_after.messages] == ["Initial prompt"]
+
+
+@pytest.mark.asyncio
+async def test_time_travel_fork_deep_copies_nested_containers_in_memory(
+    checkpointer: AsyncSqliteSaver,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """arollback_to deep-copies nested mutable containers before passing them to aput."""
+    app = _build_test_graph(checkpointer)
+    source_thread = "source_in_memory_isolation_thread"
+    fork_thread = "fork_in_memory_isolation_thread"
+    source_cfg: RunnableConfig = {"configurable": {"thread_id": source_thread}}
+
+    await app.ainvoke(
+        {
+            "session_id": "session_in_memory_isolation",
+            "thread_id": source_thread,
+            "messages": (AgentMessage(role=MessageRole.USER, content="Seed nested state"),),
+            "scratchpad": {"nested": {"tags": ["alpha", "beta"], "count": 1}},
+        },
+        source_cfg,
+    )
+    source_state_snap = await app.aget_state(source_cfg)
+    source_chk_id = source_state_snap.config["configurable"]["checkpoint_id"]
+
+    # Wrap aget_tuple and aput on this instance so we capture the exact source tuple
+    # object read inside arollback_to and the exact checkpoint/metadata passed to aput.
+    recorded_source_tuples: list[Any] = []
+    recorded_aputs: list[tuple[Any, Any]] = []
+
+    orig_aget_tuple = checkpointer.aget_tuple
+    orig_aput = checkpointer.aput
+
+    async def spy_aget_tuple(config: RunnableConfig) -> Any:
+        tup = await orig_aget_tuple(config)
+        recorded_source_tuples.append(tup)
+        return tup
+
+    async def spy_aput(
+        config: RunnableConfig,
+        checkpoint: Any,
+        metadata: Any = None,
+        new_versions: Any = None,
+    ) -> RunnableConfig:
+        recorded_aputs.append((checkpoint, metadata))
+        return await orig_aput(config, checkpoint, metadata, new_versions)
+
+    monkeypatch.setattr(checkpointer, "aget_tuple", spy_aget_tuple)
+    monkeypatch.setattr(checkpointer, "aput", spy_aput)
+
+    await checkpointer.arollback_to(
+        thread_id=source_thread,
+        target_checkpoint_id=source_chk_id,
+        new_thread_id=fork_thread,
+    )
+
+    assert len(recorded_source_tuples) == 1
+    assert len(recorded_aputs) == 1
+    source_tuple = recorded_source_tuples[0]
+    assert source_tuple is not None
+    fork_checkpoint, fork_metadata = recorded_aputs[0]
+
+    src_cv = source_tuple.checkpoint["channel_values"]
+    fork_cv = fork_checkpoint["channel_values"]
+
+    # Top-level and nested mutable containers in channel_values must be distinct objects
+    # with equal values.
+    assert id(fork_cv) != id(src_cv)
+    assert id(fork_cv["scratchpad"]) != id(src_cv["scratchpad"])
+    assert fork_cv["scratchpad"] == src_cv["scratchpad"]
+    assert id(fork_cv["scratchpad"]["nested"]) != id(src_cv["scratchpad"]["nested"])
+    assert fork_cv["scratchpad"]["nested"] == src_cv["scratchpad"]["nested"]
+    assert id(fork_cv["scratchpad"]["nested"]["tags"]) != id(src_cv["scratchpad"]["nested"]["tags"])
+    assert fork_cv["scratchpad"]["nested"]["tags"] == src_cv["scratchpad"]["nested"]["tags"]
+
+    # Metadata dict and any nested mutable values inside it must also be distinct objects.
+    src_meta = source_tuple.metadata
+    assert id(fork_metadata) != id(src_meta)
+    nested_meta_keys = [k for k, v in src_meta.items() if isinstance(v, (dict, list))]
+    assert nested_meta_keys, "Expected at least one nested container in source checkpoint metadata"
+    for key in nested_meta_keys:
+        assert id(fork_metadata[key]) != id(src_meta[key])
+        assert fork_metadata[key] == src_meta[key]
+
+
 # ==============================================================================
 # 4. Strict Deserialization Type Fidelity for Nested Objects
 # ==============================================================================

@@ -75,7 +75,6 @@ from candata_mcp.connectors.statcan_wds import (
 
 DEFAULT_MODEL: Final = "claude-opus-5-5"
 FALLBACK_BETA: Final = "server-side-fallback-2026-07-01"
-PROMPT_CACHING_BETA: Final = "prompt-caching-2024-07-31"
 MAX_MEMBERS: Final = 15
 LOGGER: Final = logging.getLogger("candata_agent.planner")
 

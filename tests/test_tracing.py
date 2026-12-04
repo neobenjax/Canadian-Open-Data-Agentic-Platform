@@ -326,7 +326,33 @@ async def test_token_usage_is_the_delta_over_incoming_state(
     assert attrs["gen_ai.usage.output_tokens"] == 500
     assert attrs["gen_ai.usage.total_tokens"] == 1_500
     assert attrs["candata.tokens_remaining"] == 128_000 - 1_620
+    assert attrs["candata.tokens_processed_cumulative"] == 1_620
     assert attrs["candata.cost_usd"] == pytest.approx(0.003 + 0.0075)
+
+
+async def test_token_usage_records_raw_processed_tokens_with_cache(
+    provider: TracerProvider, exporter: InMemorySpanExporter, state: AgentState
+) -> None:
+    @traced_node("supervisor", tracer_provider=provider)
+    async def node(state: AgentState) -> dict[str, Any]:
+        used = TokenBudget(
+            prompt_tokens_used=1_100,
+            completion_tokens_used=520,
+            cache_creation_tokens_used=2_000,
+            cache_read_tokens_used=6_500,
+        )
+        return {"token_budget": used}
+
+    await node(state)
+
+    attrs = _only_span(exporter).attributes or {}
+    # Billed-equivalent delta and remaining budget exclude cache reads and writes
+    assert attrs["gen_ai.usage.input_tokens"] == 1_000
+    assert attrs["gen_ai.usage.output_tokens"] == 500
+    assert attrs["gen_ai.usage.total_tokens"] == 1_500
+    assert attrs["candata.tokens_remaining"] == 128_000 - 1_620
+    # Raw processed tokens include cache creation and cache read tokens
+    assert attrs["candata.tokens_processed_cumulative"] == 1_100 + 2_000 + 6_500 + 520
 
 
 async def test_node_without_token_budget_has_no_token_attributes(
@@ -340,6 +366,8 @@ async def test_node_without_token_budget_has_no_token_attributes(
 
     attrs = _only_span(exporter).attributes or {}
     assert not any(key.startswith("gen_ai.usage") for key in attrs)
+    assert "candata.tokens_remaining" not in attrs
+    assert "candata.tokens_processed_cumulative" not in attrs
     assert "candata.cost_usd" not in attrs
 
 

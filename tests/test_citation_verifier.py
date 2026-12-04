@@ -6,6 +6,7 @@ every citation in the ground-truth benchmark against the official APIs.
 """
 
 import json
+from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -16,6 +17,7 @@ import respx
 
 from candata_agent.verifier import (
     CitationVerifier,
+    CKANSource,
     Claim,
     VerdictCode,
     make_citation_verifier_node,
@@ -32,6 +34,16 @@ from candata_mcp.connectors.boc_valet import (
     SeriesDetail,
     ValetClient,
     ValetRequestError,
+)
+from candata_mcp.connectors.ckan_open_canada import (
+    OPEN_CANADA_LICENCE_URL,
+    CKANClient,
+    CKANDatasetDetail,
+    CKANDataStoreResult,
+    CKANFieldSchema,
+    CKANNotFoundError,
+    CKANRequestError,
+    CKANResourceSummary,
 )
 from candata_mcp.connectors.statcan_wds import (
     STATCAN_WDS_BASE_URL,
@@ -140,8 +152,9 @@ RATE_END_2025 = policy_rate(("2025-12-31", 2.25))
 def verifier(
     statcan: StatCanSeriesResult | Exception = RENT_2025_SERIES,
     valet: ObservationSet | Exception = RATE_END_2025,
+    ckan: CKANSource | None = None,
 ) -> CitationVerifier:
-    return CitationVerifier(FakeStatCan(statcan), FakeValet(valet))
+    return CitationVerifier(FakeStatCan(statcan), FakeValet(valet), ckan=ckan)
 
 
 async def test_matching_value_and_release_is_verified() -> None:
@@ -442,3 +455,299 @@ async def test_every_ground_truth_citation_verifies_against_official_sources() -
         report = await CitationVerifier(statcan, valet).verify(claims)
     failures = [(f.claim.label, f.code.value, f.message) for f in report.failures]
     assert report.passed, failures
+
+
+# ---------------------------------------------------------------------------
+# Open Government Canada (CKAN) verification (Issue #53)
+# ---------------------------------------------------------------------------
+
+CKAN_PKG_ID = "11111111-2222-4333-8444-555555555555"
+CKAN_RES_ID = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+CKAN_OTHER_RES_ID = "99999999-8888-4777-8666-555555555555"
+
+
+def ckan_dataset(
+    *,
+    package_id: str = CKAN_PKG_ID,
+    resource_id: str = CKAN_RES_ID,
+    metadata_modified: str | None = "2025-11-01T14:30:00",
+    datastore_active: bool = True,
+) -> CKANDatasetDetail:
+    return CKANDatasetDetail(
+        package_id=package_id,
+        name="canadian-climate-normals",
+        title_en="Canadian Climate Normals",
+        title_fr="Normales climatiques canadiennes",
+        notes_en="Historical climate observations.",
+        notes_fr=None,
+        organization_en="Environment and Climate Change Canada",
+        organization_fr=None,
+        metadata_modified=metadata_modified,
+        time_period_coverage_start="1991-01-01",
+        time_period_coverage_end="2020-12-31",
+        license_title="Open Government Licence - Canada",
+        license_url=OPEN_CANADA_LICENCE_URL,
+        resources=(
+            CKANResourceSummary(
+                resource_id=resource_id,
+                name_en="1991-2020 Normals Table",
+                name_fr=None,
+                format="CSV",
+                datastore_active=datastore_active,
+                url=f"https://open.canada.ca/data/dataset/{package_id}/resource/{resource_id}",
+                last_modified=metadata_modified,
+                size=1024,
+            ),
+        ),
+        fetched_at="2026-10-28T00:00:00+00:00",
+    )
+
+
+def ckan_datastore_result(
+    *,
+    package_id: str = CKAN_PKG_ID,
+    resource_id: str = CKAN_RES_ID,
+    records: tuple[dict[str, Any], ...] = (
+        {"_id": 1, "station_name": "TORONTO INTL A", "annual_mean_temp": "9.40"},
+    ),
+    metadata_modified: str | None = "2025-11-01T14:30:00",
+) -> CKANDataStoreResult:
+    return CKANDataStoreResult(
+        resource_id=resource_id,
+        package_id=package_id,
+        title_en="Canadian Climate Normals",
+        title_fr="Normales climatiques canadiennes",
+        publisher_en="Open Government Canada / Environment and Climate Change Canada",
+        fields=(
+            CKANFieldSchema("_id", "int"),
+            CKANFieldSchema("station_name", "text"),
+            CKANFieldSchema("annual_mean_temp", "numeric"),
+        ),
+        records=records,
+        total_records=len(records),
+        release_or_revision_date=metadata_modified,
+        fetched_at="2026-10-28T00:00:00+00:00",
+    )
+
+
+class FakeCKAN:
+    def __init__(
+        self,
+        dataset: CKANDatasetDetail | Exception | None = None,
+        datastore: CKANDataStoreResult | Exception | None = None,
+    ) -> None:
+        self.dataset = dataset if dataset is not None else ckan_dataset()
+        self.datastore = datastore if datastore is not None else ckan_datastore_result()
+        self.dataset_calls: list[str] = []
+        self.datastore_calls: list[tuple[str, Mapping[str, Any] | None]] = []
+
+    async def get_dataset(self, package_id: str) -> CKANDatasetDetail:
+        self.dataset_calls.append(package_id)
+        if isinstance(self.dataset, Exception):
+            raise self.dataset
+        return self.dataset
+
+    async def query_datastore(
+        self,
+        resource_id: str,
+        *,
+        package_id: str | None = None,
+        q: str | None = None,
+        filters: Mapping[str, Any] | None = None,
+        fields: Sequence[str] | None = None,
+        sort: str | None = None,
+        limit: int = 25,
+        offset: int = 0,
+    ) -> CKANDataStoreResult:
+        del package_id, q, fields, sort, limit, offset
+        self.datastore_calls.append((resource_id, filters))
+        if isinstance(self.datastore, Exception):
+            raise self.datastore
+        return self.datastore
+
+
+async def test_ckan_valid_package_citation_passes() -> None:
+    fake = FakeCKAN()
+    citation = ckan_dataset().citation()
+    v = await verifier(ckan=fake).verify_claim(Claim(citation, label="climate-pkg"))
+    assert v.code is VerdictCode.VERIFIED, v.message
+    assert v.passed
+    assert v.official_release == "2025-11-01T14:30:00"
+    assert fake.dataset_calls == [CKAN_PKG_ID]
+    assert fake.datastore_calls == []
+
+
+async def test_ckan_timestamp_coverage_period_passes() -> None:
+    # open.canada.ca often stores time_period_coverage_start/end with "00:00:00" timestamps.
+    detail = replace(
+        ckan_dataset(),
+        time_period_coverage_start="1988-01-01 00:00:00",
+        time_period_coverage_end="2018-01-01 00:00:00",
+    )
+    fake = FakeCKAN(dataset=detail)
+    v = await verifier(ckan=fake).verify_claim(Claim(detail.citation()))
+    assert v.code is VerdictCode.VERIFIED, v.message
+
+
+async def test_ckan_valid_resource_citation_passes() -> None:
+    fake = FakeCKAN()
+    citation = ckan_datastore_result().citation()
+    assert citation.core.reference_period is None  # no time_period_coverage supplied
+    v = await verifier(ckan=fake).verify_claim(Claim(citation, label="climate-res"))
+    assert v.code is VerdictCode.VERIFIED, v.message
+    assert v.passed
+    assert fake.dataset_calls == [CKAN_PKG_ID]
+    assert fake.datastore_calls == []
+
+
+async def test_ckan_resource_value_claim_with_row_coordinate_passes() -> None:
+    fake = FakeCKAN()
+    base = ckan_datastore_result().citation()
+    citation = replace(
+        base,
+        enrichment=replace(base.enrichment, coordinate="row=1, field=annual_mean_temp"),
+    )
+    v = await verifier(ckan=fake).verify_claim(Claim(citation, 9.4))
+    assert v.code is VerdictCode.VERIFIED, v.message
+    assert v.official_value == 9.4
+    assert fake.datastore_calls == [(CKAN_RES_ID, {"_id": 1})]
+
+
+async def test_ckan_wrong_resource_for_package_is_table_mismatch() -> None:
+    fake = FakeCKAN()
+    base = ckan_datastore_result(resource_id=CKAN_OTHER_RES_ID).citation()
+    v = await verifier(ckan=fake).verify_claim(Claim(base))
+    assert v.code is VerdictCode.TABLE_MISMATCH
+    assert CKAN_OTHER_RES_ID in v.message
+    assert CKAN_PKG_ID in v.message
+
+
+async def test_ckan_stale_release_date_is_flagged() -> None:
+    fake = FakeCKAN(dataset=ckan_dataset(metadata_modified="2026-02-01T09:00:00"))
+    citation = ckan_dataset(metadata_modified="2025-11-01T14:30:00").citation()
+    v = await verifier(ckan=fake).verify_claim(Claim(citation))
+    assert v.code is VerdictCode.STALE_RELEASE
+    assert v.official_release == "2026-02-01T09:00:00"
+    assert "the dataset was modified since (package metadata or data)" in v.message
+
+
+async def test_ckan_package_without_metadata_modified_notes_release_not_checked() -> None:
+    detail = ckan_dataset(metadata_modified=None)
+    fake = FakeCKAN(dataset=detail)
+    v = await verifier(ckan=fake).verify_claim(Claim(detail.citation()))
+    assert v.code is VerdictCode.VERIFIED, v.message
+    assert v.passed
+    assert v.official_release is None
+    assert "release date not checked" in v.message
+    assert "metadata_modified" in v.message
+
+
+async def test_ckan_resource_without_metadata_modified_notes_release_not_checked() -> None:
+    fake = FakeCKAN(
+        dataset=ckan_dataset(metadata_modified=None),
+        datastore=ckan_datastore_result(metadata_modified=None),
+    )
+    citation = ckan_datastore_result(metadata_modified=None).citation()
+    v = await verifier(ckan=fake).verify_claim(Claim(citation))
+    assert v.code is VerdictCode.VERIFIED, v.message
+    assert v.passed
+    assert v.official_release is None
+    assert "release date not checked" in v.message
+    assert "metadata_modified" in v.message
+
+    row_citation = replace(
+        citation,
+        enrichment=replace(citation.enrichment, coordinate="row=1, field=annual_mean_temp"),
+    )
+    v_val = await verifier(ckan=fake).verify_claim(Claim(row_citation, 9.4))
+    assert v_val.code is VerdictCode.VERIFIED, v_val.message
+    assert v_val.official_value == 9.4
+    assert "release date not checked" in v_val.message
+
+
+async def test_ckan_value_mismatch_is_flagged() -> None:
+    fake = FakeCKAN()
+    base = ckan_datastore_result().citation()
+    citation = replace(
+        base,
+        enrichment=replace(base.enrichment, coordinate="row=1, field=annual_mean_temp"),
+    )
+    v = await verifier(ckan=fake).verify_claim(Claim(citation, 12.5))
+    assert v.code is VerdictCode.VALUE_MISMATCH
+    assert v.official_value == 9.4
+    assert "9.4" in v.message
+
+
+async def test_ckan_value_claim_without_row_coordinate_is_not_value_checkable() -> None:
+    fake = FakeCKAN()
+    # Default connector coordinate is "DataStore (1 rows)", which cannot identify a row.
+    citation = ckan_datastore_result().citation()
+    v = await verifier(ckan=fake).verify_claim(Claim(citation, 9.4))
+    assert v.code is VerdictCode.MALFORMED_CITATION
+    assert "row=<_id>, field=<column>" in v.message
+    assert fake.datastore_calls == []
+
+
+async def test_ckan_citation_without_configured_source_reports_unavailable() -> None:
+    citation = ckan_dataset().citation()
+    v = await verifier(ckan=None).verify_claim(Claim(citation))
+    assert v.code is VerdictCode.SOURCE_UNAVAILABLE
+    assert "no CKAN source is configured" in v.message
+    assert not v.passed
+
+
+async def test_ckan_not_found_and_outage_are_distinguished() -> None:
+    citation = ckan_dataset().citation()
+    v_missing = await verifier(
+        ckan=FakeCKAN(dataset=CKANNotFoundError(404, "Not found"))
+    ).verify_claim(Claim(citation))
+    v_outage = await verifier(ckan=FakeCKAN(dataset=CKANRequestError("timeout"))).verify_claim(
+        Claim(citation)
+    )
+    assert v_missing.code is VerdictCode.NOT_FOUND
+    assert v_outage.code is VerdictCode.SOURCE_UNAVAILABLE
+
+
+async def test_ckan_malformed_uuid_never_reaches_source() -> None:
+    fake = FakeCKAN()
+    bad = CitationEnvelope(
+        publisher="Open Government Canada",
+        core=CoreVerificationTuple("not-a-uuid", CKAN_RES_ID, None),
+        enrichment=MetadataEnrichment(
+            coordinate=None,
+            release_or_revision_date="2025-11-01T14:30:00",
+            bilingual_title=BilingualTitle(en="Test", fr=None),
+            canonical_url="https://open.canada.ca/data/en/dataset/not-a-uuid",
+        ),
+    )
+    v = await verifier(ckan=fake).verify_claim(Claim(bad))
+    assert v.code is VerdictCode.MALFORMED_CITATION
+    assert "UUID" in v.message
+    assert fake.dataset_calls == []
+
+
+@pytest.mark.live
+async def test_live_ckan_datastore_citation_verifies_end_to_end() -> None:
+    async with CKANClient() as ckan:
+        found = await ckan.search_datasets("population", datastore_only=True, limit=5)
+        assert found.datasets, "expected at least one DataStore dataset for 'population'"
+        dataset = found.datasets[0]
+        resource_id = dataset.datastore_resource_ids[0]
+        ds = await ckan.query_datastore(resource_id, package_id=dataset.package_id, limit=1)
+        citation = ds.citation()
+
+        ver = CitationVerifier(FakeStatCan(RENT_2025_SERIES), FakeValet(RATE_END_2025), ckan=ckan)
+        meta_verdict = await ver.verify_claim(Claim(citation, label="live-ckan-resource"))
+        assert meta_verdict.code is VerdictCode.VERIFIED, meta_verdict.message
+
+        if ds.records and "_id" in ds.records[0]:
+            row_id = int(ds.records[0]["_id"])
+            row_citation = replace(
+                citation,
+                enrichment=replace(citation.enrichment, coordinate=f"row={row_id}, field=_id"),
+            )
+            value_verdict = await ver.verify_claim(
+                Claim(row_citation, float(row_id), label="live-ckan-row-value")
+            )
+            assert value_verdict.code is VerdictCode.VERIFIED, value_verdict.message
+            assert value_verdict.official_value == float(row_id)
