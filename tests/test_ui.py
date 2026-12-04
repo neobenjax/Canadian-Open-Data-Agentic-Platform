@@ -8,10 +8,12 @@ from collections.abc import AsyncGenerator
 from pathlib import Path
 from typing import Any
 
+import pyarrow as pa
 import pytest
 import pytest_asyncio
 from streamlit.testing.v1 import AppTest
 
+from candata_agent.analyst.recipes import percentage_point_spread
 from candata_agent.checkpoint import AsyncSqliteSaver
 from candata_agent.state import PlanStep, QueryPlan, SQLArtifact, StepStatus
 from candata_agent.supervisor import build_agent_graph
@@ -24,10 +26,25 @@ from candata_agent.ui import (
     RunFinished,
     RunResult,
     asks_for_significance,
+    display_analyses,
+    display_series,
+    question_language,
     stream_question,
 )
-from candata_agent.ui.charts import CUT_NOTE, flag_text, result_figure, series_figure
+from candata_agent.ui.charts import (
+    CUT_NOTE,
+    flag_text,
+    result_figure,
+    series_figure,
+    spread_axis_title,
+)
 from candata_agent.ui.session import DEMO_QUESTIONS, DemoPlanner
+from candata_mcp.citation import (
+    BilingualTitle,
+    CitationEnvelope,
+    CoreVerificationTuple,
+    MetadataEnrichment,
+)
 from tests.test_supervisor import (
     ALL_ITEMS,
     GT05_QUESTION,
@@ -550,3 +567,275 @@ def test_page_shows_unassessed_significance_under_a_failed_verification() -> Non
 )
 def test_significance_questions_are_recognised(question: str, asks: bool) -> None:
     assert asks_for_significance(question) is asks
+
+
+# ---------------------------------------------------------------------------------------------
+# Issue #102: French question language note, French series titles, and spread unit axis labels
+# ---------------------------------------------------------------------------------------------
+
+
+def _citation(
+    vector_id: str,
+    title_en: str,
+    title_fr: str | None = None,
+    *,
+    table_id: str = "13-10-0837-01",
+    period: str = "2024",
+) -> CitationEnvelope:
+    return CitationEnvelope(
+        publisher="Statistics Canada",
+        core=CoreVerificationTuple(table_id=table_id, vector_id=vector_id, reference_period=period),
+        enrichment=MetadataEnrichment(
+            coordinate=None,
+            release_or_revision_date=None,
+            bilingual_title=BilingualTitle(en=title_en, fr=title_fr),
+            canonical_url=f"https://www150.statcan.gc.ca/t1/tbl1/en/tv.action?pid={table_id}",
+        ),
+    )
+
+
+@pytest.mark.parametrize(
+    ("question", "expected"),
+    [
+        (
+            "Quelle est l'espérance de vie à la naissance des femmes et des hommes au Canada, "
+            "et comment l'écart a-t-il évolué depuis 2010?",
+            "fr",
+        ),
+        ("Ces variations sont-elles statistiquement significatives?", "fr"),
+        ("Quelle est la marge d’erreur?", "fr"),
+        ("Quel est le taux de chomage au Quebec?", "fr"),
+        ("Combien de logements ont ete mis en chantier en 2025?", "fr"),
+        ("Taux de chômage au Canada?", "fr"),
+        ("What was the unemployment rate in Montréal and Québec in 2025?", "en"),
+        ("What is the CPI in Côte-Saint-Luc?", "en"),
+        ("What is the de facto unemployment rate in La Tuque?", "en"),
+        ("How did shelter prices in Toronto change year over year?", "en"),
+    ],
+)
+def test_question_language_detects_french_and_keeps_english(question: str, expected: str) -> None:
+    assert question_language(question) == expected
+
+
+def test_page_shows_english_reply_note_and_french_titles_for_french_question() -> None:
+    """Issue #102 (H1): French questions show an English-reply note and prefer French titles."""
+    h1_question = (
+        "Quelle est l'espérance de vie à la naissance des femmes et des hommes au Canada, "
+        "et comment l'écart a-t-il évolué depuis 2010?"
+    )
+    cit_f = _citation(
+        "v1300144496",
+        "Life expectancy at birth, females",
+        "Espérance de vie à la naissance, femmes",
+    )
+    cit_m = _citation(
+        "v1300144487",
+        "Life expectancy at birth, males",
+        None,  # missing French title -> falls back cleanly to English
+    )
+    turn = RunResult(h1_question)
+    turn.series.extend(
+        [
+            FetchedSeries(
+                "table_a",
+                "v1300144496",
+                "Years",
+                (row("2024", 84.29),),
+                label="Female life expectancy",
+            ),
+            FetchedSeries(
+                "table_b",
+                "v1300144487",
+                "Years",
+                (row("2024", 80.03),),
+                label="Male life expectancy",
+            ),
+        ]
+    )
+    turn.citations.extend([cit_f, cit_m])
+    spread_art = SQLArtifact(
+        source_series_id="v1300144496",
+        sql_query="SELECT 1",
+        row_count=1,
+        rows=({"obs_date": "2024", "spread_pp": 4.26},),
+        citations=(cit_f, cit_m),
+    )
+    yoy_art = SQLArtifact(
+        source_series_id="v1300144496",
+        sql_query="SELECT 1",
+        row_count=1,
+        rows=({"obs_date": "2024", "change_pct": 0.5},),
+        citations=(cit_f,),
+    )
+    turn.analyses.append(AnalysisResult("percentage_point_spread", spread_art, "Female-male gap"))
+    turn.verification = {
+        "passed": True,
+        "verdicts": [verdict("v1300144496", True), verdict("v1300144487", True)],
+    }
+
+    # Unit checks on display helpers
+    shown_series = display_series(turn)
+    assert shown_series[0].name == "Espérance de vie à la naissance, femmes (v1300144496)"
+    assert shown_series[1].name == "Male life expectancy (v1300144487)"
+    assert display_analyses(turn)[0].label == "Female-male gap"  # multi-series label preserved
+
+    single_turn = RunResult(h1_question)
+    single_turn.citations.append(cit_f)
+    single_turn.analyses.append(AnalysisResult("yoy_point_to_point", yoy_art, "Female LE"))
+    assert display_analyses(single_turn)[0].label == "Espérance de vie à la naissance, femmes"
+
+    # Rendered Streamlit page checks
+    at = page_with(turn)
+    assert not at.exception
+    info_texts = [info.value for info in at.info]
+    assert any("Réponse en anglais" in t and "Reply is in English" in t for t in info_texts)
+    md_text = " ".join(m.value for m in at.markdown)
+    assert "Espérance de vie à la naissance, femmes" in md_text
+    assert "Life expectancy at birth, males" in md_text  # fallback when fr is None
+
+
+def test_page_english_question_has_no_english_reply_note_and_keeps_english_titles() -> None:
+    """Issue #102: English questions stay unchanged even when French titles exist."""
+    cit = _citation(
+        "v1300144496",
+        "Life expectancy at birth, females",
+        "Espérance de vie à la naissance, femmes",
+    )
+    turn = RunResult("What is female life expectancy at birth in Canada?")
+    turn.series.append(
+        FetchedSeries(
+            "table_a",
+            "v1300144496",
+            "Years",
+            (row("2024", 84.29),),
+            label="Female life expectancy",
+        )
+    )
+    turn.citations.append(cit)
+    turn.verification = {"passed": True, "verdicts": [verdict("v1300144496", True)]}
+
+    assert display_series(turn)[0].name == "Female life expectancy (v1300144496)"
+
+    at = page_with(turn)
+    assert not at.exception
+    info_texts = [info.value for info in at.info]
+    assert not any("Réponse en anglais" in t or "Reply is in English" in t for t in info_texts)
+    md_text = " ".join(m.value for m in at.markdown)
+    assert "Life expectancy at birth, females" in md_text
+    assert "Espérance de vie à la naissance, femmes" not in md_text
+
+
+@pytest.mark.parametrize(
+    ("unit", "expected"),
+    [
+        ("%", "Spread (percentage points)"),
+        ("Percent", "Spread (percentage points)"),
+        ("percentage", "Spread (percentage points)"),
+        ("Years", "Spread (years)"),
+        ("years", "Spread (years)"),
+        ("Canadian dollars", "Spread (Canadian dollars)"),
+        ("<b>years</b>", "Spread (&lt;b&gt;years&lt;/b&gt;)"),
+        (None, "Spread"),
+        ("", "Spread"),
+        ("   ", "Spread"),
+    ],
+)
+def test_spread_axis_title_maps_units(unit: str | None, expected: str) -> None:
+    assert spread_axis_title(unit) == expected
+
+
+def test_result_figure_derives_spread_axis_label_from_unit() -> None:
+    """Issue #102: percentage_point_spread axis follows the input unit instead of hardcoding pp."""
+    spread_row = {"obs_date": "2024", "spread_pp": 4.26}
+
+    # 1. Percent inputs -> "Spread (percentage points)"
+    pct_art = SQLArtifact(
+        source_series_id="v1",
+        sql_query="SELECT 1",
+        row_count=1,
+        rows=(spread_row,),
+        metadata={"unit": "Percent"},
+    )
+    pct_fig = result_figure([AnalysisResult("percentage_point_spread", pct_art, "Rate gap")])
+    assert pct_fig is not None
+    assert pct_fig.layout.yaxis.title.text == "Spread (percentage points)"
+
+    # 1b. compare="change" metadata -> "Spread (percentage points)"
+    chg_art = SQLArtifact(
+        source_series_id="v1",
+        sql_query="SELECT 1",
+        row_count=1,
+        rows=(spread_row,),
+        metadata={"compare": "change"},
+    )
+    chg_fig = result_figure([AnalysisResult("percentage_point_spread", chg_art, "Change gap")])
+    assert chg_fig is not None
+    assert chg_fig.layout.yaxis.title.text == "Spread (percentage points)"
+
+    # 2. Year inputs via fetched series -> "Spread (years)" (H1 case)
+    years_art = artifact("v1300144496", spread_row)
+    years_series = [
+        series("v1300144496", "Years", row("2024", 84.29)),
+        series("v1300144487", "Years", row("2024", 80.03)),
+    ]
+    years_fig = result_figure(
+        [AnalysisResult("percentage_point_spread", years_art, "Female-male gap")],
+        series=years_series,
+    )
+    assert years_fig is not None
+    assert years_fig.layout.yaxis.title.text == "Spread (years)"
+
+    # 3. Unknown unit (no metadata, no series) -> neutral "Spread"
+    unknown_fig = result_figure([AnalysisResult("percentage_point_spread", years_art, "Gap")])
+    assert unknown_fig is not None
+    assert unknown_fig.layout.yaxis.title.text == "Spread"
+
+    # 4. Mixed units across inputs -> neutral "Spread"
+    mixed_series = [
+        series("v1300144496", "Years", row("2024", 84.29)),
+        series("v1300144487", "%", row("2024", 5.0)),
+    ]
+    mixed_art = SQLArtifact(
+        source_series_id="v1300144496",
+        sql_query="SELECT 1",
+        row_count=1,
+        rows=(spread_row,),
+        citations=(
+            _citation("v1300144496", "A"),
+            _citation("v1300144487", "B"),
+        ),
+    )
+    mixed_fig = result_figure(
+        [AnalysisResult("percentage_point_spread", mixed_art, "Mixed gap")],
+        series=mixed_series,
+    )
+    assert mixed_fig is not None
+    assert mixed_fig.layout.yaxis.title.text == "Spread"
+
+    # 5. One of two series lacks a unit -> neutral "Spread"
+    partial_series = [
+        series("v1300144496", "Years", row("2024", 84.29)),
+        series("v1300144487", None, row("2024", 80.03)),
+    ]
+    partial_fig = result_figure(
+        [AnalysisResult("percentage_point_spread", mixed_art, "Partial unit gap")],
+        series=partial_series,
+    )
+    assert partial_fig is not None
+    assert partial_fig.layout.yaxis.title.text == "Spread"
+
+    # 6. Recipe output when one input has "Years" and the other has no unit -> no metadata unit,
+    #    and axis label is plain "Spread"
+    years_tbl = pa.Table.from_pydict(
+        {"date": ["2024"], "value": [84.29]},
+        metadata={b"unit": b"Years"},
+    )
+    unitless_tbl = pa.Table.from_pydict({"date": ["2024"], "value": [80.03]})
+    one_known_art = percentage_point_spread(years_tbl, unitless_tbl, validate_units=False)
+    assert "unit" not in one_known_art.metadata
+    one_known_fig = result_figure(
+        [AnalysisResult("percentage_point_spread", one_known_art, "One-unit gap")],
+        series=partial_series,
+    )
+    assert one_known_fig is not None
+    assert one_known_fig.layout.yaxis.title.text == "Spread"
