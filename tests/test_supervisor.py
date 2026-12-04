@@ -1287,6 +1287,75 @@ async def test_a_failed_spread_still_verifies_the_finished_steps(saver: AsyncSql
     assert restored["plan"].steps[-1].status is StepStatus.FAILED
 
 
+async def test_a_changed_result_or_input_fails_verification(saver: AsyncSqliteSaver) -> None:
+    """#116 / Rule 26: a figure that no longer matches its verified inputs fails verification.
+
+    The GT-05 run passes. From the checkpoint just before the verifier, the result and then one
+    loaded input are changed with ``aupdate_state``, as an edited or replayed checkpoint would
+    change them, and the run resumes into the verifier. Both fail. A new question on the same
+    thread then passes again, with the messages of every branch's run kept by the reducer.
+    """
+    planner = ScriptedPlanner(planned(GT05_DRAFT), planned(GT13_DRAFT))
+    app = build_agent_graph(
+        planner=planner, statcan=FakeStatCan(), valet=FakeValet(), checkpointer=saver
+    )
+    config = {"configurable": {"thread_id": "t116"}}
+
+    first = await app.ainvoke(
+        {"session_id": "s", "thread_id": "t116", "messages": (user(GT05_QUESTION),)}, config
+    )
+    assert first["verification"]["passed"] is True
+    assert [r["passed"] for r in first["verification"]["results"]] == [True]
+    assert first["verification"]["results"][0]["recipe"] == "calendar_year_aggregation"
+
+    history = [snapshot async for snapshot in app.aget_state_history(config)]
+    before = next(h for h in history if h.next == ("citation_verifier",))
+    assert history.index(before) == 1  # the step before the verifier's own checkpoint
+    artifact = before.values["sql_artifacts"][-1]
+    rows = [dict(r) for r in artifact.rows]
+    year = next(r for r in rows if r["cal_year"] == "2025")
+    year["aggregated_total"] = 27000.0  # was 26,087
+    changed_result = artifact.model_copy(update={"rows": tuple(rows)})
+
+    branch = await app.aupdate_state(before.config, {"sql_artifacts": (changed_result,)})
+    out = await app.ainvoke(None, branch)
+    assert out["verification"]["passed"] is False
+    assert [v["code"] for v in out["verification"]["verdicts"]] == ["verified"]  # inputs fine
+    (result,) = out["verification"]["results"]
+    assert result["passed"] is False
+    assert "aggregated_total: recorded 27000.0, computed again 26087.0" in result["message"]
+
+    slot = cast(QueryPlan, before.values["plan"]).steps[0].tool_args["into"]
+    loaded = [dict(r) for r in before.values["scratchpad"][slot]]
+    loaded[-1]["value"] = float(loaded[-1]["value"]) + 100  # December 2025 starts
+    branch = await app.aupdate_state(
+        before.config, {"scratchpad": {**before.values["scratchpad"], slot: loaded}}
+    )
+    out = await app.ainvoke(None, branch)
+    assert out["verification"]["passed"] is False
+    (input_verdict,) = out["verification"]["verdicts"]
+    assert input_verdict["code"] == "value_mismatch"
+    assert "for 2025-12-01, official" in input_verdict["message"]
+    assert out["verification"]["results"][0]["passed"] is False  # recorded total, new input
+
+    # The thread goes on from the latest branch; a new question is verified on its own.
+    restored = (await app.aget_state(config)).values
+    assert restored["verification"]["passed"] is False
+    second = await app.ainvoke({"messages": (user(GT13_QUESTION),)}, config)
+    assert second["verification"]["passed"] is True
+    assert [r["recipe"] for r in second["verification"]["results"]] == [
+        "discrete_regime_change_counter"
+    ]
+    asked = [m.content for m in second["messages"] if m.role is MessageRole.USER]
+    assert asked == [GT05_QUESTION, GT13_QUESTION]
+    verifier_says = [m.content for m in second["messages"] if m.name == "citation_verifier"]
+    assert [line.split("\n")[0] for line in verifier_says] == [
+        "VERIFICATION FAILED",
+        "all citations and results verified",
+    ]
+    assert len(planner.questions) == 2  # resuming into the verifier never plans again
+
+
 # ---------------------------------------------------------------------------------------------
 # Live: real Claude planner with real StatCan discovery (costs API tokens; `pytest -m live`)
 # ---------------------------------------------------------------------------------------------

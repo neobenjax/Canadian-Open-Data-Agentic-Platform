@@ -12,7 +12,9 @@ Canada CKAN:
 
 A claim with ``value=None`` checks the citation only (steps 1, 2, 3 and 5), which is how a
 range citation such as ``2024-01/2025-12`` behind a computed total, or a CKAN dataset/table
-citation without a row coordinate, is verified.
+citation without a row coordinate, is verified. A range claim can also carry ``values``, the
+value used for each period of the range; step 4 then checks every one of them against the
+official observations, with the same single fetch (#116).
 
 The verifier talks to sources through small protocols, so tests and the LangGraph node
 can pass the real connectors or fakes.
@@ -116,6 +118,9 @@ class Claim:
     citation: CitationEnvelope
     value: float | None = None
     label: str = ""
+    # The value used for each period of a range citation (#116): the inputs of a computed
+    # figure. Every official observation in the range must appear here with a matching value.
+    values: Mapping[str, float | None] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -235,6 +240,22 @@ class CitationVerifier:
                 **flags,
             )
 
+        if claim.values is not None:
+            official = {
+                o.ref_per: (value, o.decimals if o.decimals is not None else 0)
+                for o in series.observations
+                if (value := o.value) is not None
+            }
+            problem = _values_problem(claim.values, official)
+            if problem:
+                return ClaimVerdict(
+                    claim,
+                    VerdictCode.VALUE_MISMATCH,
+                    f"{core.vector_id} in {core.reference_period}: {problem}",
+                    official_release=latest.release_time,
+                    **flags,
+                )
+
         official_value: float | None = None
         if claim.value is not None:
             if len(series.observations) != 1:
@@ -311,6 +332,20 @@ class CitationVerifier:
                 VerdictCode.SUPPRESSED,
                 f"no published value for {core.vector_id} at {', '.join(missing)}",
             )
+
+        if claim.values is not None:
+            official = {
+                o.date: (value, o.decimals if o.decimals is not None else _decimals(value))
+                for o in obs.observations
+                if (value := o.value) is not None
+            }
+            problem = _values_problem(claim.values, official)
+            if problem:
+                return ClaimVerdict(
+                    claim,
+                    VerdictCode.VALUE_MISMATCH,
+                    f"{core.vector_id} in {core.reference_period}: {problem}",
+                )
 
         official_value: float | None = None
         if claim.value is not None:
@@ -578,8 +613,33 @@ def _parse_ckan_number(raw: object) -> tuple[float, int] | None:
     return None
 
 
+def _values_problem(
+    stated: Mapping[str, float | None], official: Mapping[str, tuple[float, int]]
+) -> str | None:
+    """Why the values used for a range differ from the official ones, or None if they match.
+
+    Each official value is compared at its published precision, like a single value claim.
+    A period with no official value, or an official value that was not used, also fails.
+    """
+    unused = sorted(official.keys() - stated.keys())
+    if unused:
+        return f"the official value for {unused[0]} was not among the values used"
+    for period in sorted(stated):
+        used = stated[period]
+        if period not in official:
+            return f"a value was used for {period}, which has no official value in this range"
+        value, places = official[period]
+        tolerance = 0.5 * 10**-places
+        if used is None or not math.isclose(used, value, abs_tol=tolerance + 1e-9):
+            shown = "no value" if used is None else f"{used:g}"
+            return f"used {shown} for {period}, official {value:g}"
+    return None
+
+
 def _format_problem(claim: Claim) -> str | None:
     core = claim.citation.core
+    if claim.value is not None and claim.values is not None:
+        return "a claim states either one value or the values for a range, not both"
     period = core.reference_period
     if _is_ckan_citation(claim.citation):
         if period is not None and _CKAN_PERIOD_FORMAT.match(period) is None:
