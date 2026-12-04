@@ -2,7 +2,7 @@
 
 **Owner:** Samir · **Milestone:** 2 (Sprint 2) · **Linear:** BEN-19 · **Code:** `packages/agent-orchestrator/src/candata_agent/verifier.py`
 
-The Citation Verifier is the last node before an answer leaves the graph. Every figure the agent wants to state comes in as a **claim**: a value plus its two-tier Citation Envelope. The verifier checks each claim against Statistics Canada WDS or Bank of Canada Valet, and only an all-verified report may go to the user.
+The Citation Verifier is the last node before an answer leaves the graph. Every figure the agent wants to state comes in as a **claim**: a value plus its two-tier Citation Envelope. The verifier checks each claim against Statistics Canada WDS, Bank of Canada Valet, or Open Government Canada CKAN, and only an all-verified report may go to the user.
 
 ## What it checks
 
@@ -10,27 +10,31 @@ For each claim, in order. The first failure decides the verdict.
 
 | Step | Check | Verdict on failure |
 | :-- | :-- | :-- |
-| 1 | Tier 1 is well formed: `NN-NN-NNNN-NN` table, `vNNN` vector (or a Valet series name), period `YYYY`, `YYYY-MM`, `YYYY-MM-DD` or `start/end`. StatCan citations must carry `release_or_revision_date`. | `malformed_citation` (the source is never called) |
-| 2 | The vector exists. | `not_found` |
-| 3 | The vector belongs to the cited table, and to the cited coordinate when one is given. `125.3.3` equals `125.3.3.0.0.0.0.0.0.0`. | `table_mismatch` |
-| 4 | Every cited period has an observation with a published value. | `period_not_found`, `suppressed` |
+| 1 | Tier 1 is well formed: `NN-NN-NNNN-NN` table and `vNNN` vector (StatCan), Valet series name, or UUID `table_id` / `vector_id` (CKAN). Period is `YYYY`, `YYYY-MM`, `YYYY-MM-DD`, or `start/end` (may be `None` for CKAN datasets with no `time_period_coverage`). StatCan citations must carry `release_or_revision_date`. | `malformed_citation` (the source is never called) |
+| 2 | The vector or CKAN package exists. | `not_found` |
+| 3 | The vector belongs to the cited table (and coordinate when given: `125.3.3` equals `125.3.3.0.0.0.0.0.0.0`), or the CKAN resource belongs to the cited package. | `table_mismatch` |
+| 4 | Every cited period has an observation with a published value (or the cited CKAN DataStore row and field exist and are non-empty). | `period_not_found`, `not_found`, `suppressed` |
 | 5 | The stated value matches the official value to its published precision (±half the last published decimal). | `value_mismatch` |
-| 6 | The cited release date is the official one. Older means the series was revised or re-released since. | `stale_release`, `release_mismatch` |
-| — | The source can't be reached (network error, WDS outage page). | `source_unavailable`, which never passes |
+| 6 | The cited release date is the official one (`releaseTime` for StatCan, `metadata_modified` for CKAN). Older means the series or dataset was revised since. | `stale_release`, `release_mismatch` |
+| — | The source can't be reached (network error, outage page) or no `CKANSource` is configured for a CKAN claim. | `source_unavailable`, which never passes |
 
-- **Citation-only claims:** a claim with `value=None` checks the citation only. Use it for range citations (for example `2024-01/2025-12` behind a computed annual total) and for the inputs of computed figures. A value claim must cite a single period.
+- **Citation-only claims:** a claim with `value=None` checks the citation only. Use it for range citations (for example `2024-01/2025-12` behind a computed annual total), CKAN package/resource citations without a row coordinate, and the inputs of computed figures. A value claim must cite a single period (StatCan/Valet) or a DataStore row and field (CKAN).
 - **Quality flags:** StatCan `statusCode` and `symbolCode` are passed through on every verdict, so the answer can carry "use with caution" without failing.
 - **Valet:** publishes no release dates, so step 6 doesn't apply to Bank of Canada claims.
+- **Open Government Canada (CKAN):** routed when `publisher` starts with `"Open Government Canada"` or `table_id` is a UUID. Pass an optional `ckan: CKANSource | None = None` to `CitationVerifier` (and `build_agent_graph`). When `ckan` is omitted, CKAN claims fail with `source_unavailable` rather than `malformed_citation`.
+  - Package citations (`vector_id == table_id`) and resource citations (`vector_id == resource_id`) verify package existence, resource membership (`table_mismatch`), and `metadata_modified` freshness (`stale_release` / `release_mismatch`).
+  - Value claims (`value is not None`) require a DataStore resource citation with `enrichment.coordinate` in `row=<_id>, field=<column>` form, which is checked live via `datastore_search` (`filters={"_id": row_id}`). Citations that cannot identify a row (package-level citations or the default `"DataStore (N rows)"` summary coordinate) are not faked: they fail with `malformed_citation` instructing callers to use `value=None` for table-level verification or supply a row coordinate.
 
 ## Using it
 
 ```python
 from candata_agent.verifier import CitationVerifier, Claim, make_citation_verifier_node
 from candata_mcp.connectors.boc_valet import ValetClient
+from candata_mcp.connectors.ckan_open_canada import CKANClient
 from candata_mcp.connectors.statcan_wds import StatCanClient
 
-async with StatCanClient() as statcan, ValetClient() as valet:
-    verifier = CitationVerifier(statcan, valet)
+async with StatCanClient() as statcan, ValetClient() as valet, CKANClient() as ckan:
+    verifier = CitationVerifier(statcan, valet, ckan=ckan)
     report = await verifier.verify([Claim(citation, 2045.0, "Toronto 2BR rent, 2025")])
     report.passed  # False if any claim failed
     report.failures  # the failing ClaimVerdicts, each with code + message
