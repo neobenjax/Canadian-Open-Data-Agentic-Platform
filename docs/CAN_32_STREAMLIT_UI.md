@@ -45,10 +45,11 @@ So a second question on a thread shows only its own series, results and citation
   observations.
 - **Results:** `yoy_point_to_point`, `annual_inflation_rate`, `calendar_year_aggregation`,
   `percentage_point_spread`, `real_wage_change` and `change_vs_standard_error` become bars
-  (grouped for comparisons such as GT-12). For `percentage_point_spread`, the y-axis label is
-  derived from the input series unit (`Spread (percentage points)` for percent/rate inputs,
-  `Spread (<unit>)` for non-percent units such as `years`, and neutral `Spread` when the unit
-  is unknown or mixed). Other recipes, such as regime-change counts, CAGR and rankings, are
+  (grouped for comparisons such as GT-12). For `percentage_point_spread`, the y-axis label uses
+  the unit only when every input has the same known unit (or both are percent changes):
+  `Spread (percentage points)` for percent/rate inputs and `Spread (<unit>)` for other known
+  units such as `years`. If any input's unit is unknown or the units differ, the label is plain
+  `Spread`. Other recipes, such as regime-change counts, CAGR and rankings, are
   shown as tables. Every result also shows its table and the SQL that produced it.
 - **Language handling (Issue #102):** `question_language()` detects French questions with a
   deterministic lexical check (ignoring accents alone so English questions naming Montréal or

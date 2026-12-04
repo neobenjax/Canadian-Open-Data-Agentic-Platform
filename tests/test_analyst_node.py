@@ -175,6 +175,24 @@ def test_percentage_point_spread_recipe() -> None:
     assert artifact.metadata.get("unit") == "Percent"
 
 
+def test_percentage_point_spread_single_known_unit_omits_unit_metadata() -> None:
+    """Only record a spread unit when both inputs share the same known unit."""
+    years_tbl = pa.Table.from_pydict(
+        {"date": ["2024"], "value": [84.29]},
+        metadata={b"unit": b"Years"},
+    )
+    unitless_tbl = pa.Table.from_pydict({"date": ["2024"], "value": [80.03]})
+
+    art_a_only = percentage_point_spread(years_tbl, unitless_tbl, validate_units=False)
+    assert "unit" not in art_a_only.metadata
+
+    art_b_only = percentage_point_spread(unitless_tbl, years_tbl, validate_units=False)
+    assert "unit" not in art_b_only.metadata
+
+    art_both = percentage_point_spread(years_tbl, years_tbl, validate_units=False)
+    assert art_both.metadata.get("unit") == "Years"
+
+
 def test_percentage_point_spread_fails_loud_on_raw_levels() -> None:
     """Issue 101: percentage_point_spread fails loud when inputs are raw levels (wage $ vs CPI)."""
     # Alberta youth wages: $21.40 (dollars)

@@ -151,8 +151,10 @@ def series_figure(series: Sequence[FetchedSeries]) -> go.Figure | None:
 def spread_axis_title(unit: str | None) -> str:
     """Y-axis title for ``percentage_point_spread`` derived from the input series unit (#102).
 
-    Percent or rate inputs show ``Spread (percentage points)``; other known units (such as
-    ``Years``) use that unit (``Spread (years)``); unknown or mixed units fall back to ``Spread``.
+    A unit is used only when every input has the same known unit (or both are percent changes):
+    percent or rate inputs show ``Spread (percentage points)``, and other known units (such as
+    ``Years``) show ``Spread (<unit>)`` (e.g. ``Spread (years)``). If any input's unit is unknown
+    or the units differ, the label is plain ``Spread``.
     """
     cleaned = (unit or "").strip()
     if not cleaned:
@@ -189,10 +191,10 @@ def _spread_unit(analyses: Sequence[AnalysisResult], series: Sequence[FetchedSer
         a.artifact.source_series_id for a in analyses if a.artifact.source_series_id
     }
     matched = [s for s in series if s.source in cited_ids] or list(series)
-    units = [s.unit.strip() for s in matched if s.unit and s.unit.strip()]
-    if units and len({u.lower() for u in units}) == 1:
-        return units[0]
-    return None
+    units = [s.unit.strip() if s.unit else "" for s in matched]
+    if not units or any(not u for u in units):
+        return None
+    return units[0] if len({u.lower() for u in units}) == 1 else None
 
 
 def result_figure(

@@ -367,10 +367,6 @@ def percentage_point_spread(
         spread_unit = "percent"
     elif unit_a and unit_b and unit_a.lower() == unit_b.lower():
         spread_unit = unit_a
-    elif unit_a and not unit_b:
-        spread_unit = unit_a
-    elif unit_b and not unit_a:
-        spread_unit = unit_b
 
     return SQLArtifact(
         source_series_id=source_series_id,

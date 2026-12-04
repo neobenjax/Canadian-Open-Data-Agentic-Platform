@@ -8,10 +8,12 @@ from collections.abc import AsyncGenerator
 from pathlib import Path
 from typing import Any
 
+import pyarrow as pa
 import pytest
 import pytest_asyncio
 from streamlit.testing.v1 import AppTest
 
+from candata_agent.analyst.recipes import percentage_point_spread
 from candata_agent.checkpoint import AsyncSqliteSaver
 from candata_agent.state import PlanStep, QueryPlan, SQLArtifact, StepStatus
 from candata_agent.supervisor import build_agent_graph
@@ -809,3 +811,31 @@ def test_result_figure_derives_spread_axis_label_from_unit() -> None:
     )
     assert mixed_fig is not None
     assert mixed_fig.layout.yaxis.title.text == "Spread"
+
+    # 5. One of two series lacks a unit -> neutral "Spread"
+    partial_series = [
+        series("v1300144496", "Years", row("2024", 84.29)),
+        series("v1300144487", None, row("2024", 80.03)),
+    ]
+    partial_fig = result_figure(
+        [AnalysisResult("percentage_point_spread", mixed_art, "Partial unit gap")],
+        series=partial_series,
+    )
+    assert partial_fig is not None
+    assert partial_fig.layout.yaxis.title.text == "Spread"
+
+    # 6. Recipe output when one input has "Years" and the other has no unit -> no metadata unit,
+    #    and axis label is plain "Spread"
+    years_tbl = pa.Table.from_pydict(
+        {"date": ["2024"], "value": [84.29]},
+        metadata={b"unit": b"Years"},
+    )
+    unitless_tbl = pa.Table.from_pydict({"date": ["2024"], "value": [80.03]})
+    one_known_art = percentage_point_spread(years_tbl, unitless_tbl, validate_units=False)
+    assert "unit" not in one_known_art.metadata
+    one_known_fig = result_figure(
+        [AnalysisResult("percentage_point_spread", one_known_art, "One-unit gap")],
+        series=partial_series,
+    )
+    assert one_known_fig is not None
+    assert one_known_fig.layout.yaxis.title.text == "Spread"
