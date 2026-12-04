@@ -6,6 +6,7 @@ path (the monorepo doesn't install them) and calls its command line.
     # Ask the benchmark questions (needs ANTHROPIC_API_KEY; live StatCan and Bank of Canada APIs)
     uv run python collaboration/benchmarks/run_agent_evals.py run
     uv run python collaboration/benchmarks/run_agent_evals.py run --only GT-05 GT-12
+    uv run python collaboration/benchmarks/run_agent_evals.py run --model claude-sonnet-5-5
 
     # Grade a recorded run offline (no key, no network); --require-tier1 exits 1 on a failure
     uv run python collaboration/benchmarks/run_agent_evals.py grade <runs.jsonl> --require-tier1
