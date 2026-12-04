@@ -163,12 +163,22 @@ def _verdicts(result: RunResult) -> list[dict[str, Any]]:
     return list((result.verification or {}).get("verdicts", []))
 
 
+def _failed_results(result: RunResult) -> list[dict[str, Any]]:
+    """Results that differ from the same step computed again from the verified series (#116)."""
+    checks = list((result.verification or {}).get("results", []))
+    return [r for r in checks if not r.get("passed")]
+
+
 def _claim_core(verdict: dict[str, Any]) -> dict[str, Any]:
     return verdict["claim"]["citation"]["core"]
 
 
-def _badge(analysis: AnalysisResult, verdicts: list[dict[str, Any]]) -> str:
+def _badge(
+    analysis: AnalysisResult, verdicts: list[dict[str, Any]], failed: list[dict[str, Any]]
+) -> str:
     """Whether the series a figure was computed from passed verification."""
+    if any(r.get("artifact_id") == analysis.artifact.artifact_id for r in failed):
+        return "⚠️ not verified (result differs when computed again)"
     source = analysis.artifact.source_series_id
     mine = [v for v in verdicts if _claim_core(v)["vector_id"] == source]
     if not mine:
@@ -290,11 +300,25 @@ def _summary(result: RunResult, took: dict[str, float], index: int) -> None:
                     icon="✅",
                 )
         else:
-            st.error(
-                f"Citation verification failed ({passed} of {len(verdicts)} passed): treat "
-                "these figures as unverified.",
-                icon="⚠️",
-            )
+            failed_results = _failed_results(result)
+            if failed_results and passed == len(verdicts):
+                st.error(
+                    f"All cited series verified ({passed} of {len(verdicts)}), but "
+                    f"{len(failed_results)} computed result(s) differ from the same step "
+                    "computed again: treat these figures as unverified.",
+                    icon="⚠️",
+                )
+            else:
+                st.error(
+                    f"Citation verification failed ({passed} of {len(verdicts)} passed): treat "
+                    "these figures as unverified.",
+                    icon="⚠️",
+                )
+            for check in failed_results:
+                st.error(
+                    f"Step {check['step_id']} ({check['recipe']}): the result differs from the "
+                    f"same step computed again from the verified series. {check['message']}."
+                )
             for gap in gaps:
                 st.warning(gap[0].upper() + gap[1:] + ".")
 
@@ -306,6 +330,7 @@ def _evidence(result: RunResult) -> None:
     shown_analyses = display_analyses(result)
     flagged = _flagged(shown_series)
     verdicts = _verdicts(result)
+    failed_results = _failed_results(result)
     result_tab, series_tab, sql_tab, sources_tab, flags_tab = st.tabs(
         ["Result", "Official series", "SQL", "Sources", f"Quality flags ({len(flagged)})"]
     )
@@ -317,7 +342,8 @@ def _evidence(result: RunResult) -> None:
         if figure is not None:
             st.plotly_chart(figure, use_container_width=True)
         for analysis in shown_analyses:
-            st.markdown(f"**{analysis.name}**: `{analysis.recipe}` · {_badge(analysis, verdicts)}")
+            badge = _badge(analysis, verdicts, failed_results)
+            st.markdown(f"**{analysis.name}**: `{analysis.recipe}` · {badge}")
             for warning in analysis.artifact.warnings:
                 st.warning(warning)
             st.dataframe(list(analysis.artifact.rows), use_container_width=True)

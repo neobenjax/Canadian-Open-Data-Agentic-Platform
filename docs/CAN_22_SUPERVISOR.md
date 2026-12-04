@@ -16,6 +16,7 @@ START → supervisor ─┬→ data_fetcher ─┐
 - **One plan per user message.** Planning is keyed on the message ID, not its text, so a new message starts a new plan on the same thread, including a retry of a question that failed or a repeat of one that finished. Mid-plan, the Supervisor only routes.
 - **Every executor finishes its step.** It marks the step `completed` or `failed` and moves `active_step_id` on. A failed step ends the run, with the reason in the messages and in `result_summary`. If any series were fetched before it, they are verified first, so the results of the finished steps keep their badges (#112).
 - **Verification is per question.** The verifier checks only the citations this question's fetch steps produced. Its report goes in `AgentState.verification` (new field), which is reset when the next question is planned.
+- **Values, not only citations (#116).** The verifier checks every value the run loaded, and computes every analyst result again from those values. See "Checking the analyst's results" below.
 - **Tracing.** Every node is wrapped in `traced_node` (CAN-25), so `traced_run` gives one trace per question. This also covers BEN-50 for the Supervisor and the Citation Verifier.
 
 ## Planning: Claude proposes, the registry decides
@@ -149,6 +150,23 @@ Tests:
 
 **Not checked:** a live planner run of H2. Claude may still decline, or choose 13-10-0393-01 over the newer 13-10-0800-01. A rerun of the CAN-35 question with an API key would confirm the change in behaviour.
 
+## Checking the analyst's results (#116)
+
+The PR #46 review found that the verifier checked the run's citations but none of its figures, so a wrong figure computed from a correct series would pass.
+
+**Decision: in scope for CAN-22.** The verifier node is where the gap is, and the fix needs no new source calls.
+
+**Why not a valued `Claim` per result.** A derived figure (a growth rate, a spread, a calendar-year total) is not a published observation. StatCan and Valet have nothing to compare it with, and a value `Claim` must cite a single published period. So the check has two steps:
+
+1. **Inputs.** Each citation is sent as a range claim with `values`: the value the run loaded for each period. `CitationVerifier` compares every one with the official observation, at its published precision, from the same single fetch it already made for the citation. An official value that wasn't loaded, or a loaded period with no official value, also fails (`value_mismatch`).
+2. **Results.** Each completed analyst step is computed again by `data_analyst_node` from those checked inputs, and its rows must match the recorded `SQLArtifact` (numbers to 1e-9). The outcome goes in `verification["results"]`, one entry per step. `verification["passed"]` is true only when every citation and every result passes.
+
+A run's loaded values are matched to its citations by order: the n-th completed fetch step wrote the n-th entry of `RUN_CITATIONS`. If they can't be matched, the citation is checked against no values and fails.
+
+**What this catches:** a result changed after it was computed (an edited or replayed checkpoint, `aupdate_state`, a later step that rewrites it), and inputs that differ from the publisher's. **What it doesn't:** the wrong method for the question. Computing a step again repeats its recipe, so a recipe that suits the data but not the question gives the same figure twice. #107's rate checks and the planner rules handle that. The cost is one extra in-memory DuckDB run per analyst step; there are no extra network calls.
+
+The page shows a failed result as "result differs when computed again" on its badge, and says so in the banner even when every series verified.
+
 ## Using it
 
 ```python
@@ -201,6 +219,7 @@ async with StatCanClient() as statcan, ValetClient() as valet, AsyncSqliteSaver(
     - GT-12 with a spread of the two changes completes and verifies both series. With a spread of the two index levels, the spread fails, and the two change results are still verified (#112).
     - Decline and planner errors end the run with a message.
     - The fork resumes.
+    - #116: `test_a_changed_result_or_input_fails_verification` runs GT-05, which passes. It then takes the checkpoint before the verifier, changes the 2025 total (26,087 → 27,000) with `aupdate_state` and resumes, and the result fails. From the same checkpoint it changes one loaded input (December 2025 starts, +100), and that citation fails with `value_mismatch`. A new question on the thread then passes. With either check switched off, the test fails.
 - `python scripts/verify.py` passes.
 - **Run 2026-12-01:** `pytest -m live tests/test_supervisor.py::test_live_claude_plans_gt05_from_discovery` passed in 18 s (one run) with a real `ANTHROPIC_API_KEY` and live StatCan discovery on GT-05. The planner made its real call with the `server-side-fallback-2026-07-01` beta, `fallbacks="default"` and `output_config={"effort": "medium"}`, and the API accepted all three. The test asserts the plan fetches one of the two GT-05 vectors. It needs `ANTHROPIC_API_KEY`; see `.env.example`.
 
