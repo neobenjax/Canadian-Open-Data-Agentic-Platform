@@ -22,10 +22,16 @@ repeats the model call. A new question asked instead of answering replaces the p
 Every executor
 marks its step COMPLETED or FAILED and moves ``active_step_id`` on; a FAILED step ends the run
 with the failure in the messages, after the series loaded so far are verified (#112).
+
+The Citation Verifier checks values, not only citations (#116). Each fetched series is checked
+against the official source value by value, with one fetch per series. Each analyst step is then
+computed again from those checked values, and its recorded result must match. A figure changed
+after it was computed, or computed from values that differ from the publisher's, fails.
 """
 
 from __future__ import annotations
 
+import math
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any, Final, Protocol, cast
@@ -33,6 +39,7 @@ from typing import Any, Final, Protocol, cast
 from langgraph.graph import END
 from langgraph.types import interrupt
 
+from candata_agent.analyst.node import data_analyst_node
 from candata_agent.state import (
     AgentMessage,
     AgentState,
@@ -396,25 +403,137 @@ def make_data_fetcher_node(statcan: StatCanSource, valet: ValetSource) -> Node:
 
 
 def make_input_verifier_node(verifier: CitationVerifier) -> Node:
-    """Verify every citation the run gathered against the official source before answering.
+    """Verify the run's inputs and results against the official source before answering.
 
-    Inputs are verified as citation-only claims (no value): the Analyst's figures are computed
-    from exactly these series by SQL, so a verified input means a traceable result.
+    1. Each citation is a range claim carrying the values the run loaded for it, so every
+       input value is compared with the official observation (one fetch per series).
+    2. Each completed analyst step is computed again from those inputs, and its rows must
+       match the recorded result. A derived figure has no official counterpart to compare
+       with, so this is how a changed result is caught (#116).
     """
 
     async def citation_verifier(state: AgentState) -> dict[str, Any]:
         wanted = set(state.scratchpad.get(RUN_CITATIONS, []))
         cited = [c for c in _unique(state.citations) if _label(c) in wanted]
-        claims = [Claim(c, label=_label(c)) for c in cited]
+        loaded = _loaded_values(state)
+        # A citation whose values can't be found is checked against no values, so it fails.
+        claims = [Claim(c, label=_label(c), values=loaded.get(_label(c), {})) for c in cited]
         report = await verifier.verify(claims)
-        verdict = "all citations verified" if report.passed else "VERIFICATION FAILED"
+        results = await _recompute_results(state)
+        passed = report.passed and all(r["passed"] for r in results)
+        verdict = "all citations and results verified" if passed else "VERIFICATION FAILED"
         lines = [f"{v.claim.label}: {v.code.value}" for v in report.verdicts]
+        lines += [f"step {r['step_id']} {r['recipe']}: {r['message']}" for r in results]
         return {
-            "verification": report.to_dict(),
+            "verification": {**report.to_dict(), "results": results, "passed": passed},
             "messages": (_say(f"{verdict}\n" + "\n".join(lines), name=CITATION_VERIFIER),),
         }
 
     return citation_verifier
+
+
+def _loaded_values(state: AgentState) -> dict[str, dict[str, float | None]]:
+    """The values loaded for each of the run's citations, keyed by citation label.
+
+    Fetch steps record their citations in ``RUN_CITATIONS`` in step order, so the n-th
+    completed fetch step loaded the n-th citation into its ``into`` slot.
+    """
+    if state.plan is None:
+        return {}
+    fetched = [
+        s
+        for s in state.plan.steps
+        if s.assigned_agent == DATA_FETCHER and s.status is StepStatus.COMPLETED
+    ]
+    labels = list(state.scratchpad.get(RUN_CITATIONS, []))
+    if len(fetched) != len(labels):
+        return {}
+    loaded: dict[str, dict[str, float | None]] = {}
+    for step, label in zip(fetched, labels, strict=True):
+        rows = state.scratchpad.get(str(step.tool_args.get("into")))
+        if not isinstance(rows, list):
+            continue
+        values = {
+            str(row["date"]): None if row.get("value") is None else float(row["value"])
+            for row in cast(list[dict[str, Any]], rows)
+        }
+        if loaded.get(label, values) != values:
+            values = {}  # two slots disagree about one citation: check it against no values
+        loaded[label] = values
+    return loaded
+
+
+async def _recompute_results(state: AgentState) -> list[dict[str, Any]]:
+    """Compute each completed analyst step again and compare it with the recorded result."""
+    plan = state.plan
+    if plan is None:
+        return []
+    done = [
+        s
+        for s in plan.steps
+        if s.assigned_agent == DATA_ANALYST and s.status is StepStatus.COMPLETED
+    ]
+    if not done:
+        return []
+    # The analyst appends one artifact per completed step; earlier questions' come first.
+    recorded = state.sql_artifacts[-len(done) :] if len(state.sql_artifacts) >= len(done) else ()
+    results: list[dict[str, Any]] = []
+    for index, step in enumerate(done):
+        artifact = recorded[index] if recorded else None
+        problem = "no recorded result for this step" if artifact is None else None
+        if artifact is not None:
+            again = state.model_copy(
+                update={"plan": plan.model_copy(update={"active_step_id": step.step_id})}
+            )
+            out = await data_analyst_node(again)
+            produced = cast(tuple[Any, ...], out.get("sql_artifacts", ()))
+            if len(produced) <= len(state.sql_artifacts):
+                error = cast(Mapping[str, Any], out.get("scratchpad", {})).get(
+                    "last_analyst_error", "no result"
+                )
+                problem = f"the step could not be computed again: {error}"
+            else:
+                problem = _rows_problem(artifact.rows, produced[-1].rows)
+        results.append(
+            {
+                "step_id": step.step_id,
+                "recipe": step.tool_name,
+                "artifact_id": artifact.artifact_id if artifact is not None else None,
+                "source_series_id": artifact.source_series_id if artifact is not None else None,
+                "passed": problem is None,
+                "message": problem or "matches the result computed again from the verified values",
+            }
+        )
+    return results
+
+
+def _rows_problem(
+    recorded: Sequence[Mapping[str, Any]], recomputed: Sequence[Mapping[str, Any]]
+) -> str | None:
+    """Where a recorded result differs from the same step computed again, or None."""
+    if len(recorded) != len(recomputed):
+        return f"{len(recorded)} rows recorded, {len(recomputed)} when computed again"
+    for number, (old, new) in enumerate(zip(recorded, recomputed, strict=True), start=1):
+        if set(old) != set(new):
+            return f"row {number} has columns {sorted(old)}, computed again {sorted(new)}"
+        for column in old:
+            if not _same(old[column], new[column]):
+                return (
+                    f"row {number} {column}: recorded {old[column]!r}, "
+                    f"computed again {new[column]!r}"
+                )
+    return None
+
+
+def _same(a: object, b: object) -> bool:
+    """Equal, with numbers compared as floats (a NaN matches a NaN)."""
+    numbers = (int, float)
+    if isinstance(a, bool) or isinstance(b, bool):
+        return a == b
+    if not (isinstance(a, numbers) and isinstance(b, numbers)):
+        return a == b
+    x, y = float(a), float(b)
+    return (math.isnan(x) and math.isnan(y)) or math.isclose(x, y, rel_tol=1e-12, abs_tol=1e-9)
 
 
 def _spent(budget: TokenBudget, source: object) -> TokenBudget:

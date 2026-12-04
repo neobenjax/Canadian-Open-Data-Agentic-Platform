@@ -233,6 +233,57 @@ async def test_value_claim_on_a_range_is_malformed() -> None:
     assert v.code is VerdictCode.MALFORMED_CITATION
 
 
+async def test_a_range_claim_checks_every_value_used() -> None:
+    """#116: the inputs of a computed figure are checked value by value, with one fetch."""
+    citation = statcan_citation("2024/2025")
+    source = FakeStatCan(rent_series(RENT_2024, RENT_2025))
+    check = CitationVerifier(source, FakeValet(RATE_END_2025))
+
+    exact = await check.verify_claim(
+        Claim(citation, values={"2024-01-01": 1972.0, "2025-01-01": 2045.0})
+    )
+    changed = await check.verify_claim(
+        Claim(citation, values={"2024-01-01": 1972.0, "2025-01-01": 2100.0})
+    )
+    dropped = await check.verify_claim(Claim(citation, values={"2025-01-01": 2045.0}))
+    extra = await check.verify_claim(
+        Claim(citation, values={"2023-01-01": 1900.0, "2024-01-01": 1972.0, "2025-01-01": 2045.0})
+    )
+
+    assert exact.code is VerdictCode.VERIFIED
+    assert changed.code is VerdictCode.VALUE_MISMATCH
+    assert "used 2100 for 2025-01-01, official 2045" in changed.message
+    assert dropped.code is VerdictCode.VALUE_MISMATCH
+    assert "2024-01-01 was not among the values used" in dropped.message
+    assert extra.code is VerdictCode.VALUE_MISMATCH
+    assert "2023-01-01, which has no official value" in extra.message
+    assert len(source.calls) == 4  # one fetch per claim, however many values it carries
+
+
+async def test_range_values_use_published_precision_for_valet() -> None:
+    detail = SeriesDetail("V39079", "Target for the overnight rate", "", "daily", None, None, "")
+    published = ObservationSet(
+        detail,
+        (ValetObservation("2025-12-10", 2.25, 2), ValetObservation("2025-12-31", 2.25, 2)),
+        "2026-10-28T00:00:00+00:00",
+    )
+    citation = valet_citation("2025-12-10/2025-12-31")
+    near = await verifier(valet=published).verify_claim(
+        Claim(citation, values={"2025-12-10": 2.25, "2025-12-31": 2.254})
+    )
+    off = await verifier(valet=published).verify_claim(
+        Claim(citation, values={"2025-12-10": 2.25, "2025-12-31": 2.5})
+    )
+    assert near.code is VerdictCode.VERIFIED
+    assert off.code is VerdictCode.VALUE_MISMATCH
+
+
+async def test_a_claim_cannot_state_one_value_and_range_values() -> None:
+    both = Claim(statcan_citation(), 2045.0, values={"2025-01-01": 2045.0})
+    v = await verifier().verify_claim(both)
+    assert v.code is VerdictCode.MALFORMED_CITATION
+
+
 @pytest.mark.parametrize(
     ("citation", "fragment"),
     [
