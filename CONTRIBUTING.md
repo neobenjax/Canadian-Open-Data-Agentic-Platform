@@ -110,7 +110,7 @@ You don't need to manually run git commands if you don't want to. You can simply
 The Agent will automatically:
 1. Verify latest `main` and branch off to `feat/CAN-02-...`.
 2. Implement your code modifications.
-3. Create/update a linked deliverable doc in `docs/` or `collaboration/` (e.g. `collaboration/benchmarks/benchmark_questions_draft.md` or `docs/CAN_08_ONBOARDING_AND_ENV_AUTOMATION.md`).
+3. Create/update a linked deliverable doc in `docs/` or `collaboration/` (e.g. `collaboration/benchmarks/gta_ground_truth_v1.md` or `docs/CAN_08_ONBOARDING_AND_ENV_AUTOMATION.md`).
 4. Run `uv run ruff check .` and `uv run pytest`.
 5. Commit with `[CAN-02] feat: ...`.
 6. Push the feature branch and mark the task in-review.
