@@ -25,6 +25,7 @@ from langgraph.checkpoint.base import (
     Checkpoint,
     CheckpointMetadata,
     CheckpointTuple,
+    copy_checkpoint,
 )
 from langgraph.checkpoint.base.id import uuid6
 from langgraph.checkpoint.serde.base import SerializerProtocol
@@ -294,7 +295,21 @@ class AsyncSqliteSaver(_BaseAsyncSqliteSaver):
         target_checkpoint_id: str,
         new_thread_id: str | None = None,
     ) -> AgentState:
-        """Roll back a thread to a checkpoint, preserving session_id across rewind and forks."""
+        """Roll back a thread to a checkpoint, preserving session_id across rewind and forks.
+
+        When ``new_thread_id`` is provided, a fork checkpoint is constructed via LangGraph's
+        ``copy_checkpoint`` (plus a deep copy of ``channel_values`` so nested mutable values are
+        never shared with the source tuple in memory), assigned a new time-ordered ``uuid6``
+        checkpoint ID and fresh timestamp, and written to ``new_thread_id``.
+
+        Origin provenance is recorded in the fork checkpoint's metadata via
+        ``forked_from_thread_id`` and ``forked_from_checkpoint_id`` (alongside ``source="fork"``
+        and the copied source metadata such as ``step``) rather than via SQLite's
+        ``parent_checkpoint_id`` column. ``AsyncSqliteSaver`` stores ``parent_checkpoint_id``
+        without a ``parent_thread_id`` column and reconstructs ``parent_config`` using the child
+        row's ``thread_id``, so setting a cross-thread parent ID would yield a dangling
+        ``parent_config`` in ``alist`` / ``aget_state_history`` on the fork thread.
+        """
         cfg = self._normalize_config(
             {"configurable": {"thread_id": thread_id, "checkpoint_id": target_checkpoint_id}}
         )
@@ -306,21 +321,36 @@ class AsyncSqliteSaver(_BaseAsyncSqliteSaver):
         state = AgentState.model_validate(values)
 
         if new_thread_id:
-            # Fork by copying the source checkpoint as LangGraph wrote it: its channel versions
-            # and step metadata are what let the graph resume on the new thread. Only the state's
-            # own thread_id changes; session_id is kept, so the fork stays tied to its session.
+            # Fork via LangGraph's copy_checkpoint so channel_versions, versions_seen, and step
+            # metadata remain valid for graph resumption. Assign a new time-ordered uuid6 ID and
+            # deep-copy channel_values so nested state is isolated from the source tuple; only the
+            # state's thread_id changes while session_id is preserved.
             forked_state = state.model_copy(update={"thread_id": new_thread_id}, deep=True)
-            checkpoint: Checkpoint = {
-                **tup.checkpoint,
-                "channel_values": {**values, "thread_id": new_thread_id},
+            checkpoint = copy_checkpoint(tup.checkpoint)
+            raw_step = tup.metadata.get("step")
+            clock_seq = raw_step if isinstance(raw_step, int) else None
+            checkpoint["id"] = str(uuid6(clock_seq=clock_seq))
+            checkpoint["ts"] = datetime.now(UTC).isoformat()
+            checkpoint["channel_values"] = {
+                **deepcopy(checkpoint["channel_values"]),
+                "thread_id": new_thread_id,
             }
             fork_cfg = self._normalize_config(
                 {"configurable": {"thread_id": new_thread_id, "checkpoint_ns": ""}}
             )
+            fork_metadata = cast(
+                CheckpointMetadata,
+                {
+                    **deepcopy(dict(tup.metadata)),
+                    "source": "fork",
+                    "forked_from_thread_id": thread_id,
+                    "forked_from_checkpoint_id": target_checkpoint_id,
+                },
+            )
             await self.aput(
                 fork_cfg,
                 checkpoint,
-                {**tup.metadata, "source": "fork"},  # type: ignore[typeddict-item]
+                fork_metadata,
                 checkpoint["channel_versions"],
             )
             return forked_state
