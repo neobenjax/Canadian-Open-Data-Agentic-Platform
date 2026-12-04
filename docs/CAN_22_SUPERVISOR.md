@@ -209,7 +209,7 @@ async with StatCanClient() as statcan, ValetClient() as valet, AsyncSqliteSaver(
     - Decline and planner errors end the run with a message.
     - The fork resumes.
 - `python scripts/verify.py` passes.
-- **Not yet run:** `pytest -m live tests/test_supervisor.py`, the real Claude planner with live StatCan discovery on GT-05. It needs `ANTHROPIC_API_KEY`; see `.env.example`.
+- **Run 2026-12-01:** `pytest -m live tests/test_supervisor.py::test_live_claude_plans_gt05_from_discovery` passed in 18 s (one run) with a real `ANTHROPIC_API_KEY` and live StatCan discovery on GT-05. The planner made its real call with the `server-side-fallback-2026-07-01` beta, `fallbacks="default"` and `output_config={"effort": "medium"}`, and the API accepted all three. The test asserts the plan fetches one of the two GT-05 vectors. It needs `ANTHROPIC_API_KEY`; see `.env.example`.
 
 ## Not in scope
 
