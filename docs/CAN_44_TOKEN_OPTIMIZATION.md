@@ -88,6 +88,8 @@ Under Anthropic prompt caching, `response.usage.input_tokens` counts **only unca
 - **Budget semantics (`candata_agent/state.py`):**
   - `total_tokens_used` is synchronized to `prompt_tokens_used + completion_tokens_used` — i.e., **billed-equivalent uncached input + output**, not total raw tokens processed.
   - `cache_creation_tokens_used` and `cache_read_tokens_used` are tracked separately and are **not** included in `total_tokens_used` or subtracted from `max_budget`.
+
+    Note that excluding cache writes means the budget (`total_tokens_used` / `remaining_tokens`) understates real spend when cache writes are large: cache writes are billed at ~1.25x the base input rate (5-minute TTL) yet are not counted against `max_budget`, whereas cache reads (~0.1x base input) are inexpensive enough to exclude without distorting budget tracking. OpenTelemetry cost reporting (`candata.cost_usd`) has the same gap because `TokenPricing.cost()` prices only uncached input and output tokens.
   - "Billed-equivalent" here means tokens billed at the base input/output rates. Cache writes and cache reads are billed too, at their own rates, so `total_tokens_used` is not the full bill; cost reporting (`TokenPricing`) uses the same uncached input and output counts.
   - **Design decision:** `max_budget` and `remaining_tokens` (`max(0, max_budget - total_tokens_used)`) deliberately remain on billed-equivalent tokens so cached prompt reuse does not prematurely exhaust the session budget.
 - **Read-only raw processed token properties (not serialized by Pydantic):**
@@ -95,7 +97,7 @@ Under Anthropic prompt caching, `response.usage.input_tokens` counts **only unca
   - `raw_tokens_processed`: `raw_input_tokens_processed + completion_tokens_used`
   - `cache_savings_rate`: ratio of input tokens served from cache to total raw input tokens processed:
     $$\text{cache\_savings\_rate} = \frac{\text{cache\_read\_tokens\_used}}{\text{raw\_input\_tokens\_processed}}$$
-- **OpenTelemetry reporting (`candata_agent/tracing.py`):** `_record_tokens()` records per-step uncached input and output deltas on `gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens`, and `gen_ai.usage.total_tokens`; cumulative remaining billed-equivalent budget on `candata.tokens_remaining`; and cumulative raw tokens processed on `candata.tokens_processed`.
+- **OpenTelemetry reporting (`candata_agent/tracing.py`):** `_record_tokens()` records per-step uncached input and output deltas on `gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens`, and `gen_ai.usage.total_tokens`; cumulative remaining billed-equivalent budget on `candata.tokens_remaining`; and cumulative raw tokens processed on `candata.tokens_processed_cumulative`.
 
 The denominator of `cache_savings_rate` uses `raw_input_tokens_processed` (uncached prompt + cache creation + cache read) to avoid inflating the savings rate on turns where cache writes occur.
 
@@ -138,7 +140,7 @@ Unit tests are implemented in `tests/test_token_optimization.py` and `tests/test
 - `test_claude_planner_prompt_caching_request_structure_and_usage`: Checks Anthropic request formatting with `cache_control` and usage parsing.
 - `test_claude_planner_multi_turn_caching_request_structure`: Verifies multi-turn message history caching across sequential turns.
 - `test_supervisor_node_accumulates_cache_tokens_into_token_budget`: Tests budget update and raw processed token properties in the supervisor node.
-- `test_token_usage_records_raw_processed_tokens_with_cache`: Verifies `candata.tokens_processed` alongside `candata.tokens_remaining` on node spans when cache tokens are present.
+- `test_token_usage_records_raw_processed_tokens_with_cache`: Verifies `candata.tokens_processed_cumulative` alongside `candata.tokens_remaining` on node spans when cache tokens are present.
 
 > [!NOTE]
-> **Pending (BEN-65):** Empirical verification that `cache_read_input_tokens > 0` on turn 2 against the live Anthropic Messages API still requires a spend-capped live run.
+> **Pending (#84 / BEN-84):** Empirical verification that `cache_read_input_tokens > 0` on turn 2 against the live Anthropic Messages API still requires a spend-capped live run.

@@ -216,6 +216,10 @@ class TokenBudget(BaseModel):
     processed. ``max_budget`` and ``remaining_tokens`` intentionally stay on this
     billed-equivalent basis so cached prompt reuse does not exhaust the budget; use
     ``raw_input_tokens_processed`` and ``raw_tokens_processed`` for total raw token volume.
+
+    Note that excluding cache writes (~1.25x base input, 5-min TTL) means the budget
+    (and ``TokenPricing.cost`` / ``candata.cost_usd``) understates real spend when
+    cache writes are large; cache reads (~0.1x base input) are minor to exclude.
     """
 
     model_config = ConfigDict(frozen=True)

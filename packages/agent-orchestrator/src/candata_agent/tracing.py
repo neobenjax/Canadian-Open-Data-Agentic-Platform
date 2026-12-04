@@ -312,9 +312,9 @@ def _record_tokens(
     completion = max(0, after.completion_tokens_used - base.completion_tokens_used)
     _set_token_attributes(span, prompt, completion)
     # tokens_remaining reflects billed-equivalent budget (uncached input + output);
-    # tokens_processed records cumulative raw tokens processed including cache writes/reads.
+    # tokens_processed_cumulative is a running total of raw tokens (with cache).
     span.set_attribute("candata.tokens_remaining", after.remaining_tokens)
-    span.set_attribute("candata.tokens_processed", after.raw_tokens_processed)
+    span.set_attribute("candata.tokens_processed_cumulative", after.raw_tokens_processed)
     cost = pricing.cost(prompt, completion) if pricing is not None else None
     if cost is not None:
         span.set_attribute("candata.cost_usd", cost)
