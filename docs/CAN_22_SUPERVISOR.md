@@ -182,9 +182,9 @@ async with StatCanClient() as statcan, ValetClient() as valet, AsyncSqliteSaver(
     out["verification"]["passed"]  # every source checked against WDS / Valet
 ```
 
-## Fork fix (CAN-21 follow-up)
+## Fork fix (CAN-21 follow-up & Issue #60)
 
-`AsyncSqliteSaver.arollback_to(..., new_thread_id=...)` built the fork checkpoint by hand: no `step` in the metadata and empty `channel_versions`. LangGraph couldn't resume from it (`KeyError: 'step'`). The fork now **copies the source checkpoint as LangGraph wrote it**, keeping its versions and metadata, with `source: "fork"`. Only the state's `thread_id` changes, and `session_id` is kept. `test_forked_thread_continues_with_the_graph` runs a second question on the fork. It fails with the old code and passes with the fix.
+`AsyncSqliteSaver.arollback_to(..., new_thread_id=...)` originally built the fork checkpoint by hand (no `step` in metadata, empty `channel_versions`), which broke LangGraph resumption (`KeyError: 'step'`), and later copied the source checkpoint dict verbatim (reusing the source checkpoint's `id`, omitting fork origin, and sharing nested mutable values in memory). The fork now builds the checkpoint with LangGraph's `copy_checkpoint` (plus a deep copy of `channel_values` and metadata for memory isolation), assigns a new time-ordered `uuid6` checkpoint ID and fresh timestamp, and records provenance in metadata (`source: "fork"`, `forked_from_thread_id`, `forked_from_checkpoint_id`) while leaving `parent_checkpoint_id` unset so `alist` / `aget_state_history` on the fork thread do not emit a dangling cross-thread `parent_config`. Only the state's `thread_id` changes, and `session_id` is kept. `test_forked_thread_continues_with_the_graph` and `test_time_travel_fork_new_id_origin_metadata_and_isolation` verify resumption, distinct IDs, origin history, and isolation.
 
 ## Verification
 
