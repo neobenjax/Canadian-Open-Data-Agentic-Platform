@@ -43,10 +43,20 @@ So a second question on a thread shows only its own series, results and citation
 - **Quality flags stay visible** (guardrail 6). Observations with a StatCan status or symbol code
   get an outlined diamond, and the hover text names the code. The page also counts flagged
   observations.
-- **Results:** `yoy_point_to_point`, `annual_inflation_rate`, `calendar_year_aggregation` and
-  `percentage_point_spread` become bars (grouped for comparisons such as GT-12). Other recipes,
-  such as regime-change counts, CAGR and rankings, are shown as tables. Every result also shows
-  its table and the SQL that produced it.
+- **Results:** `yoy_point_to_point`, `annual_inflation_rate`, `calendar_year_aggregation`,
+  `percentage_point_spread`, `real_wage_change` and `change_vs_standard_error` become bars
+  (grouped for comparisons such as GT-12). For `percentage_point_spread`, the y-axis label is
+  derived from the input series unit (`Spread (percentage points)` for percent/rate inputs,
+  `Spread (<unit>)` for non-percent units such as `years`, and neutral `Spread` when the unit
+  is unknown or mixed). Other recipes, such as regime-change counts, CAGR and rankings, are
+  shown as tables. Every result also shows its table and the SQL that produced it.
+- **Language handling (Issue #102):** `question_language()` detects French questions with a
+  deterministic lexical check (ignoring accents alone so English questions naming Montréal or
+  Québec stay English). When a question is French, the UI shows a bilingual note
+  (*Réponse en anglais … / Reply is in English …*) because planner and analyst prose is
+  produced in English without a translation model, and prefers official French series titles
+  (`bilingual_title.fr` via `localize_title`) in Sources, Official series, Quality flags and
+  single-series labels whenever published.
 
 ## Change outside `ui/`
 

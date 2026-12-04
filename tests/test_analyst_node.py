@@ -172,6 +172,7 @@ def test_percentage_point_spread_recipe() -> None:
     row_2025 = rows[0]
     assert row_2025["spread_pp"] == 1.6
     assert row_2025["spread_bps"] == 160.0
+    assert artifact.metadata.get("unit") == "Percent"
 
 
 def test_percentage_point_spread_fails_loud_on_raw_levels() -> None:
