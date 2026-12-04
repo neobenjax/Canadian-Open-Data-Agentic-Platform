@@ -133,7 +133,7 @@
 
 ### Feature 5.2: Documentation & Case Study Report
 - [ ] **CAN-54:** Build comprehensive bilingual README with architecture diagrams and API reference. *(Owner: Benjamin / Samir · 2h)*
-- [ ] **CAN-55:** Publish enterprise case study report comparing manual research vs. agentic synthesis (4 hours vs 12 seconds). *(Owner: Yassir / Samir · 2h)*
+- [x] **CAN-55:** Publish enterprise case study report comparing manual research vs. agentic synthesis (4 hours vs 12 seconds). *(Owner: Yassir / Samir · 2h)*
 
 ---
 

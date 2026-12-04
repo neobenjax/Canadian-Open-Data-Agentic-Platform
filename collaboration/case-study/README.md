@@ -1,8 +1,14 @@
 # CAN-55 case study: index and status
 
-**Status: in progress (2026-11-25).** CAN-55 is the case study comparing manual research with
-agentic synthesis. This folder holds its sections. Each file states its owner and what is still
-missing. Nothing here claims more than a committed test, run file or official source supports.
+**The report: [`CAN_55_case_study.md`](CAN_55_case_study.md)** (2026-12-04). It combines the
+sections below into one document, using the measured results to 2026-12-04. "4 hours vs 12
+seconds" is not claimed: the agent's measured median is 25.9 s, and manual research has not been
+timed to an answer. If manual timing sessions run before 2026-12-16, their results are added as
+a new section of the report.
+
+CAN-55 is the case study comparing manual research with agentic synthesis. The files below are
+the section drafts and the raw evidence the report is built from. Nothing here claims more than
+a committed test, run file or official source supports.
 
 ## Sections
 
@@ -12,7 +18,7 @@ missing. Nothing here claims more than a committed test, run file or official so
 | 2 | Benchmark, baseline and agent harness: `CAN_55_evaluation_method_and_results_DRAFT.md` | Samir | Draft in PR #68, not merged |
 | 3 | Manual-research timing: `CAN_55_manual_research_protocol.md` | Yassir | Protocol only. No one has been timed yet |
 | 4 | User testing and what broke: `CAN_55_user_testing_and_lessons_DRAFT.md` | Yassir | Draft, from the pilot (2026-11-09, 2026-11-10) and the researcher sessions (2026-11-17) |
-| 5 | Limits and reproduction | Both | Not started; each file has its own limits section |
+| 5 | Limits and reproduction | Both | In the report, sections 7 and 9 |
 
 ## What is still open before this can be published
 
