@@ -31,6 +31,8 @@ def test_token_budget_defaults_and_validation() -> None:
     budget = TokenBudget()
     assert budget.cache_creation_tokens_used == 0
     assert budget.cache_read_tokens_used == 0
+    assert budget.raw_input_tokens_processed == 0
+    assert budget.raw_tokens_processed == 0
     assert budget.cache_savings_rate == 0.0
 
     budget2 = TokenBudget(
@@ -42,13 +44,47 @@ def test_token_budget_defaults_and_validation() -> None:
     assert budget2.total_tokens_used == 700
     assert budget2.cache_creation_tokens_used == 1000
     assert budget2.cache_read_tokens_used == 1500
+    assert budget2.raw_input_tokens_processed == 3000
+    assert budget2.raw_tokens_processed == 3200
     # total input = 500 + 1000 + 1500 = 3000. savings = 1500 / 3000 = 0.50
     assert budget2.cache_savings_rate == 0.50
 
 
 def test_token_budget_cache_savings_rate_zero_division() -> None:
     budget = TokenBudget(prompt_tokens_used=0, cache_read_tokens_used=0)
+    assert budget.raw_input_tokens_processed == 0
+    assert budget.raw_tokens_processed == 0
     assert budget.cache_savings_rate == 0.0
+
+
+def test_token_budget_raw_processed_properties_and_serialization() -> None:
+    budget = TokenBudget(
+        max_budget=10_000,
+        prompt_tokens_used=400,
+        completion_tokens_used=150,
+        cache_creation_tokens_used=2_000,
+        cache_read_tokens_used=7_600,
+    )
+    # Budget semantics stay on billed-equivalent tokens (uncached input + output)
+    assert budget.total_tokens_used == 550
+    assert budget.remaining_tokens == 10_000 - 550
+    # Raw processed totals include cache writes and cache reads
+    assert budget.raw_input_tokens_processed == 10_000
+    assert budget.raw_tokens_processed == 10_150
+    assert budget.cache_savings_rate == 0.76
+
+    # Computed properties must not alter Pydantic serialization
+    dumped = budget.model_dump()
+    assert set(dumped.keys()) == {
+        "max_budget",
+        "prompt_tokens_used",
+        "completion_tokens_used",
+        "total_tokens_used",
+        "cache_creation_tokens_used",
+        "cache_read_tokens_used",
+    }
+    assert "raw_input_tokens_processed" not in budget.model_dump_json()
+    assert "raw_tokens_processed" not in budget.model_dump_json()
 
 
 # ==============================================================================================
@@ -309,7 +345,11 @@ async def test_supervisor_node_accumulates_cache_tokens_into_token_budget() -> N
     new_budget: TokenBudget = result["token_budget"]
     assert new_budget.prompt_tokens_used == 2000
     assert new_budget.completion_tokens_used == 300
+    assert new_budget.total_tokens_used == 2300
+    assert new_budget.remaining_tokens == 50000 - 2300
     assert new_budget.cache_creation_tokens_used == 1500
     assert new_budget.cache_read_tokens_used == 1200
+    assert new_budget.raw_input_tokens_processed == 4700
+    assert new_budget.raw_tokens_processed == 5000
     # total input = 2000 + 1500 + 1200 = 4700. savings = 1200 / 4700 = 0.2553
     assert new_budget.cache_savings_rate == round(1200 / (2000 + 1500 + 1200), 4)
