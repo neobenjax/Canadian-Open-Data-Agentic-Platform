@@ -49,10 +49,13 @@ from candata_agent.supervisor.planner import describe_planning_failure  # noqa: 
 from candata_agent.ui import (  # noqa: E402
     NODE_LABELS,
     AnalysisResult,
+    FetchedSeries,
     NodeFinished,
     NodeStarted,
     RunFinished,
     RunResult,
+    display_analyses,
+    display_series,
     stream_question,
 )
 from candata_agent.ui.charts import flag_text, result_figure, series_figure  # noqa: E402
@@ -62,10 +65,16 @@ from candata_agent.ui.session import (  # noqa: E402
     live_planner_available,
     open_agent,
 )
+from candata_mcp.bilingual import localize_title  # noqa: E402
 
 st.set_page_config(page_title="CanData Agent", page_icon="🍁", layout="wide")
 
 STATE_KEYS = ("thread_id", "session_id", "turns", "timings")
+ENGLISH_REPLY_NOTE = (
+    "Réponse en anglais — les libellés et analyses sont produits en anglais ; "
+    "les titres officiels en français sont affichés lorsqu'ils sont publiés. "
+    "(Reply is in English; official French series titles are shown when published.)"
+)
 
 
 def _state() -> Any:
@@ -197,11 +206,11 @@ def _missing_prior_comparisons(result: RunResult) -> list[str]:
     return flagged
 
 
-def _flagged(result: RunResult) -> list[tuple[str, str, str]]:
+def _flagged(series_list: list[FetchedSeries]) -> list[tuple[str, str, str]]:
     """(series, period, reason) for every observation that carries a quality flag."""
     return [
         (item.name, str(row.get("date", "")), why)
-        for item in result.series
+        for item in series_list
         for row in item.rows
         if (why := flag_text(row))
     ]
@@ -233,6 +242,8 @@ def _clarification(result: RunResult, index: int) -> None:
 
 def _summary(result: RunResult, took: dict[str, float], index: int) -> None:
     """The left-pane part of a turn: agents, messages and the verification banner."""
+    if result.language == "fr":
+        st.info(ENGLISH_REPLY_NOTE, icon="ℹ️")
     if result.clarification is not None:  # CAN-33: the run is paused until the user picks
         _clarification(result, index)
         return
@@ -290,38 +301,41 @@ def _summary(result: RunResult, took: dict[str, float], index: int) -> None:
 
 def _evidence(result: RunResult) -> None:
     """The right pane: the evidence for one question, in tabs."""
-    flagged = _flagged(result)
+    lang = result.language
+    shown_series = display_series(result)
+    shown_analyses = display_analyses(result)
+    flagged = _flagged(shown_series)
     verdicts = _verdicts(result)
     result_tab, series_tab, sql_tab, sources_tab, flags_tab = st.tabs(
         ["Result", "Official series", "SQL", "Sources", f"Quality flags ({len(flagged)})"]
     )
 
     with result_tab:
-        if not result.analyses:
+        if not shown_analyses:
             st.caption("No computed result for this question.")
-        figure = result_figure(result.analyses)
+        figure = result_figure(shown_analyses, series=shown_series)
         if figure is not None:
             st.plotly_chart(figure, use_container_width=True)
-        for analysis in result.analyses:
+        for analysis in shown_analyses:
             st.markdown(f"**{analysis.name}**: `{analysis.recipe}` · {_badge(analysis, verdicts)}")
             for warning in analysis.artifact.warnings:
                 st.warning(warning)
             st.dataframe(list(analysis.artifact.rows), use_container_width=True)
 
     with series_tab:
-        chart = series_figure(result.series)
+        chart = series_figure(shown_series)
         if chart is None:
             st.caption("No official series were loaded for this question.")
         else:
             st.plotly_chart(chart, use_container_width=True)
-            for item in result.series:
+            for item in shown_series:
                 st.markdown(f"**{item.name}** ({item.unit or 'no unit'})")
                 st.dataframe(list(item.rows), use_container_width=True)
 
     with sql_tab:
-        if not result.analyses:
+        if not shown_analyses:
             st.caption("No SQL was run for this question.")
-        for analysis in result.analyses:
+        for analysis in shown_analyses:
             st.markdown(f"**{analysis.name}**")
             st.code(analysis.artifact.sql_query, language="sql")
 
@@ -339,8 +353,9 @@ def _evidence(result: RunResult) -> None:
         for citation in result.citations:
             core, more = citation.core, citation.enrichment
             verdict = by_claim.get((core.table_id, core.vector_id, core.reference_period))
+            title = localize_title(more.bilingual_title, lang).text
             st.markdown(
-                f"- **{more.bilingual_title.en}**: table `{core.table_id}`, "
+                f"- **{title}**: table `{core.table_id}`, "
                 f"vector `{core.vector_id}`, period `{core.reference_period}`, "
                 f"{citation.publisher}. Verification: `{verdict or 'not verified'}`. "
                 f"[Source]({more.canonical_url})"

@@ -204,20 +204,63 @@ class TraceContext(BaseModel):
 
 
 class TokenBudget(BaseModel):
-    """Token consumption and context-window monitoring per sub-agent run."""
+    """Token consumption and context-window monitoring per sub-agent run.
+
+    Under Anthropic prompt caching, ``usage.input_tokens`` counts only uncached prompt
+    tokens; cache writes (``cache_creation_input_tokens``) and cache reads
+    (``cache_read_input_tokens``) are reported separately and stored in
+    ``cache_creation_tokens_used`` and ``cache_read_tokens_used``.
+
+    Accordingly, ``total_tokens_used`` (``prompt_tokens_used + completion_tokens_used``)
+    tracks billed-equivalent uncached input + output tokens rather than total raw tokens
+    processed. ``max_budget`` and ``remaining_tokens`` intentionally stay on this
+    billed-equivalent basis so cached prompt reuse does not exhaust the budget; use
+    ``raw_input_tokens_processed`` and ``raw_tokens_processed`` for total raw token volume.
+
+    Note that excluding cache writes (~1.25x base input, 5-min TTL) means the budget
+    (and ``TokenPricing.cost`` / ``candata.cost_usd``) understates real spend when
+    cache writes are large; cache reads (~0.1x base input) are minor to exclude.
+    """
 
     model_config = ConfigDict(frozen=True)
 
-    max_budget: int = Field(default=128000, ge=1)
-    prompt_tokens_used: int = Field(default=0, ge=0)
-    completion_tokens_used: int = Field(default=0, ge=0)
-    total_tokens_used: int = Field(default=0, ge=0)
-    cache_creation_tokens_used: int = Field(default=0, ge=0)
-    cache_read_tokens_used: int = Field(default=0, ge=0)
+    max_budget: int = Field(
+        default=128000,
+        ge=1,
+        description="Maximum billed-equivalent token budget (uncached input + output).",
+    )
+    prompt_tokens_used: int = Field(
+        default=0,
+        ge=0,
+        description="Cumulative uncached prompt tokens (excludes cache writes and cache reads).",
+    )
+    completion_tokens_used: int = Field(
+        default=0,
+        ge=0,
+        description="Cumulative completion/output tokens.",
+    )
+    total_tokens_used: int = Field(
+        default=0,
+        ge=0,
+        description=(
+            "Billed-equivalent tokens used (prompt_tokens_used + completion_tokens_used); "
+            "excludes cache_creation_tokens_used and cache_read_tokens_used."
+        ),
+    )
+    cache_creation_tokens_used: int = Field(
+        default=0,
+        ge=0,
+        description="Cumulative prompt tokens written into the Anthropic prompt cache.",
+    )
+    cache_read_tokens_used: int = Field(
+        default=0,
+        ge=0,
+        description="Cumulative prompt tokens served from the Anthropic prompt cache.",
+    )
 
     @model_validator(mode="after")
     def validate_or_compute_total_tokens(self) -> Self:
-        """Ensure total_tokens_used remains synchronized with prompt and completion counts."""
+        """Keep ``total_tokens_used`` synchronized with uncached prompt + completion counts."""
         computed = self.prompt_tokens_used + self.completion_tokens_used
         if self.total_tokens_used == 0 and computed > 0:
             object.__setattr__(self, "total_tokens_used", computed)
@@ -227,14 +270,29 @@ class TokenBudget(BaseModel):
 
     @property
     def remaining_tokens(self) -> int:
+        """Remaining billed-equivalent budget (``max(0, max_budget - total_tokens_used)``).
+
+        Cache creation and cache read tokens are tracked separately and are not deducted
+        from ``max_budget``.
+        """
         return max(0, self.max_budget - self.total_tokens_used)
 
     @property
-    def cache_savings_rate(self) -> float:
-        """Ratio of input tokens served from cache vs total candidate prompt tokens."""
-        total_input = (
+    def raw_input_tokens_processed(self) -> int:
+        """Total raw input tokens processed, including uncached, cache-write, and cache-read."""
+        return (
             self.prompt_tokens_used + self.cache_creation_tokens_used + self.cache_read_tokens_used
         )
+
+    @property
+    def raw_tokens_processed(self) -> int:
+        """Total raw tokens processed (all input tokens including cache, plus completion)."""
+        return self.raw_input_tokens_processed + self.completion_tokens_used
+
+    @property
+    def cache_savings_rate(self) -> float:
+        """Ratio of input tokens served from cache vs total raw input tokens processed."""
+        total_input = self.raw_input_tokens_processed
         if total_input == 0:
             return 0.0
         return round(self.cache_read_tokens_used / total_input, 4)

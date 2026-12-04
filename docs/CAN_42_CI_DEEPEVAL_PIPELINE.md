@@ -72,4 +72,5 @@ uv run python collaboration/benchmarks/run_agent_evals.py grade collaboration/be
 
 # (Optional) Run live evaluation questions locally with personal API key
 uv run python collaboration/benchmarks/run_agent_evals.py run --only GT-05 GT-12 GT-13
+uv run python collaboration/benchmarks/run_agent_evals.py run --model claude-sonnet-5-5 --only GT-05 GT-12 GT-13
 ```

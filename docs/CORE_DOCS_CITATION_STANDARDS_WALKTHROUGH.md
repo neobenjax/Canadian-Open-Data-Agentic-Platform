@@ -32,7 +32,7 @@ This walkthrough documents the technical and task-level updates made to codify t
 - **Slide 5 (Architecture / LangGraph item 4):**
   Updated to specify the Citation Verifier sub-agent cross-examining revision dates against official release timestamps.
 
-### 4. `collaboration/benchmarks/benchmark_questions_draft.md`
+### 4. `collaboration/benchmarks/benchmark_questions_draft.md` *(since replaced by [`collaboration/benchmarks/gta_ground_truth_v1.md`](../collaboration/benchmarks/gta_ground_truth_v1.md), #12)*
 - Updated the **Question Format & Citation Tuple Standard** table with accurate coordinate (`125.3.3.0.0.0.0.0.0.0` for `v3823103`) and annual reference period (`2025` for Table `34-10-0133-01`) verified against live StatCan WDS API.
 
 ### 5. Task Activity Tracker

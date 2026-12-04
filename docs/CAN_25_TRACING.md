@@ -31,8 +31,9 @@ result = await traced_run(app, {"run_id": run_id, ...}, {"configurable": {"threa
 | `candata.agent` | the name given to `traced_node` (node spans only) |
 | `candata.run_id`, `candata.thread_id`, `candata.session_id` | `AgentState`, on node spans and the `graph.run` root (the root also reads `configurable.thread_id` from the config) |
 | `candata.latency_ms` | wall time of the node or, on `graph.run`, of the whole invocation; also set when it raises |
-| `gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens`, `gen_ai.usage.total_tokens` | node span: `token_budget` in the node's update minus the one it received, never below 0. `graph.run`: the sum over the run's nodes (0 when no node reports tokens) |
-| `candata.tokens_remaining` | `TokenBudget.remaining_tokens` after the step (node spans only) |
+| `gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens`, `gen_ai.usage.total_tokens` | node span: uncached input and output deltas from `token_budget` in the node's update minus the one it received, never below 0. `graph.run`: the sum over the run's nodes (0 when no node reports tokens) |
+| `candata.tokens_remaining` | `TokenBudget.remaining_tokens` after the step — remaining billed-equivalent budget (excludes cache reads/writes; node spans only) |
+| `candata.tokens_processed_cumulative` | `TokenBudget.raw_tokens_processed` after the step — a running total of raw tokens processed including cache writes and cache reads (node spans only). Unlike the per-step `gen_ai.usage.*` attributes on the same span, this is cumulative, so a dashboard must not sum it across spans |
 | `candata.cost_usd` | tokens × `TokenPricing`, only when pricing is passed. On `graph.run`: the sum over the nodes that have pricing, absent if none do |
 
 **One graph invocation is one trace.** `traced_run` opens the `graph.run` root span, calls `app.ainvoke` inside it, and the node spans become its children through OpenTelemetry's own context (checked with a real LangGraph graph; the context reaches the node tasks). The root span gives the run its end-to-end latency, so a run shows as one tree in Phoenix or LangSmith: `graph.run` → `agent.supervisor`, `agent.data_analyst`, `agent.citation_verifier`.
