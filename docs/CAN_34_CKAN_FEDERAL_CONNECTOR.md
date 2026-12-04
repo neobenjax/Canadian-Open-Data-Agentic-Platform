@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Task** | CAN-34 / BEN-65, Sprint 3 |
+| **Task** | CAN-34 / BEN-25, Sprint 3 |
 | **Branch** | `feat/CAN-34-ckan-federal-connector` |
 | **Component** | `packages/candata-mcp` (Official Canadian Open Data Connectors) |
 | **Endpoints Connected** | `https://open.canada.ca/data/api/3/action` (`package_search`, `package_show`, `datastore_search`) |
