@@ -28,7 +28,7 @@ from candata_agent.supervisor.node import (
     route_from_supervisor,
 )
 from candata_agent.supervisor.registry import DATA_ANALYST, DATA_FETCHER
-from candata_agent.verifier import CitationVerifier, StatCanSource, ValetSource
+from candata_agent.verifier import CitationVerifier, CKANSource, StatCanSource, ValetSource
 
 
 def build_agent_graph(
@@ -36,6 +36,7 @@ def build_agent_graph(
     planner: Planner,
     statcan: StatCanSource,
     valet: ValetSource,
+    ckan: CKANSource | None = None,
     checkpointer: BaseCheckpointSaver[Any] | None = None,
 ) -> CompiledStateGraph[Any, Any, Any, Any]:
     """Compile the graph. ``statcan``/``valet`` serve both the fetcher and the verifier."""
@@ -46,7 +47,9 @@ def build_agent_graph(
     builder.add_node(DATA_ANALYST, traced_node(DATA_ANALYST)(data_analyst_node))
     builder.add_node(
         CITATION_VERIFIER,
-        traced_node(CITATION_VERIFIER)(make_input_verifier_node(CitationVerifier(statcan, valet))),
+        traced_node(CITATION_VERIFIER)(
+            make_input_verifier_node(CitationVerifier(statcan, valet, ckan=ckan))
+        ),
     )
     # CAN-33: pauses with interrupt() until the user picks a member; needs a checkpointer.
     builder.add_node(
