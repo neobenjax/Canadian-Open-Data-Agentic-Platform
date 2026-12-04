@@ -74,7 +74,7 @@ graph TD
 - **[`collaboration/TASKS_3_PERSON_ALIGNMENT.md`](collaboration/TASKS_3_PERSON_ALIGNMENT.md):** Architectural boundaries and sprint responsibilities.
 
 ### 3. 📊 Ground-Truth Benchmarks
-- **[`collaboration/benchmarks/benchmark_questions_draft.md`](collaboration/benchmarks/benchmark_questions_draft.md):** CMHC rent and StatCan income benchmark questions across 25 Greater Toronto Area municipalities to eliminate LLM hallucinations.
+- **[`collaboration/benchmarks/gta_ground_truth_v1.md`](collaboration/benchmarks/gta_ground_truth_v1.md)** ([`gta_ground_truth_v1.json`](collaboration/benchmarks/gta_ground_truth_v1.json)): 15 live-verified GTA housing benchmark questions (CMHC rent and vacancy, StatCan housing starts, income, and CPI, and Bank of Canada policy rates, plus refusal and data-mismatch traps) built from official StatCan WDS and BoC Valet APIs to eliminate LLM hallucinations.
 - **[`collaboration/tests/sandbox.md`](collaboration/tests/sandbox.md):** Sandbox trial entries and onboarding test logs.
 
 ### 4. 🖥️ Interactive Web Apps & Presentations
