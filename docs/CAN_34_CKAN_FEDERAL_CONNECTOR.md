@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Task** | CAN-34 / BEN-65, Sprint 3 |
+| **Task** | CAN-34 / BEN-25, Sprint 3 |
 | **Branch** | `feat/CAN-34-ckan-federal-connector` |
 | **Component** | `packages/candata-mcp` (Official Canadian Open Data Connectors) |
 | **Endpoints Connected** | `https://open.canada.ca/data/api/3/action` (`package_search`, `package_show`, `datastore_search`) |
@@ -51,11 +51,17 @@ In accordance with `AGENTS.md` §18, every CKAN DataStore query and dataset deta
 | **`table_id`** (Tier 1) | Dataset `package_id`. Package lookup failures raise; the citation is not emitted with a placeholder table id | **Strict Pass/Fail** |
 | **`vector_id`** (Tier 1) | DataStore `resource_id` (or `package_id` for dataset-level citations) | **Strict Pass/Fail** |
 | **`reference_period`** (Tier 1) | Only `time_period_coverage_start` / `time_period_coverage_end`. Otherwise unset (`null`) with `reference_period_source: "unknown"` | **Strict Pass/Fail** |
-| **`release_or_revision_date`** (Tier 2) | Dataset `metadata_modified` or resource `last_modified` | Scored Enrichment |
-| **`coordinate`** (Tier 2) | Active query descriptor: `f"DataStore ({row_count} rows)"` | Scored Enrichment |
+| **`release_or_revision_date`** (Tier 2) | Dataset `metadata_modified` (verified against live `package_show` by CAN-24 `CitationVerifier`; changes on any package edit including metadata-only updates, so `stale_release` means the package was modified since, not necessarily that the data was revised) | Scored Enrichment |
+| **`coordinate`** (Tier 2) | Active query descriptor: `f"DataStore ({row_count} rows)"` (or `row=<_id>, field=<column>` for cell-level value verification) | Scored Enrichment |
 | **`bilingual_title`** (Tier 2) | `BilingualTitle(en=title_en, fr=title_fr)` extracted from native `title_translated` | Scored Enrichment |
 | **`canonical_url`** (Tier 2) | `https://open.canada.ca/data/en/dataset/<package_id>` | Scored Enrichment |
 | **`license_url`** (Tier 2) | `license_url` (defaults to Open Government Licence - Canada) | Scored Enrichment |
+
+### 3.1 Citation Verification (CAN-24 Integration)
+`CitationVerifier` (`packages/agent-orchestrator/src/candata_agent/verifier.py`) accepts an optional `ckan: CKANSource | None = None` (satisfied by `CKANClient`) and verifies Open Government Canada citations directly against `open.canada.ca`:
+- **Package & Resource Citations (`value=None`):** Validates UUID `table_id`/`vector_id`, confirms package existence via `package_show`, confirms resource membership in the package (`table_mismatch` otherwise), and compares `release_or_revision_date` against live `metadata_modified` (`stale_release` / `release_mismatch`). Because `metadata_modified` updates on any package edit (including metadata-only edits), `stale_release` means the package was modified since rather than necessarily a data revision; if `package_show` returns no `metadata_modified`, existence and membership still verify as `verified` with a message noting the release date was not checked.
+- **Cell-Level Value Claims (`value is not None`):** When `enrichment.coordinate` identifies a DataStore cell (`row=<_id>, field=<column>`), queries `datastore_search` with `filters={"_id": row_id}` and checks the value against the official record (`value_mismatch` / `suppressed`). Citations without a row coordinate are reported as `malformed_citation` rather than silently skipped or faked.
+- **Unconfigured Source:** If a CKAN citation reaches a verifier constructed without `ckan`, it returns `source_unavailable` with a clear message instead of `malformed_citation`.
 
 ---
 

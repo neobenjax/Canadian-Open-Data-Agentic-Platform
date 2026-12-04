@@ -15,6 +15,9 @@ from candata_agent.ui.stream import (
     RunFinished,
     RunResult,
     asks_for_significance,
+    display_analyses,
+    display_series,
+    question_language,
     stream_question,
 )
 
@@ -29,5 +32,8 @@ __all__ = [
     "RunFinished",
     "RunResult",
     "asks_for_significance",
+    "display_analyses",
+    "display_series",
+    "question_language",
     "stream_question",
 ]

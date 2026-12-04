@@ -43,6 +43,7 @@ from candata_agent.supervisor.registry import (
     FetchStatCanArgs,
     FetchValetArgs,
 )
+from candata_mcp.bilingual import Language, localize_title
 from candata_mcp.citation import CitationEnvelope
 
 NODES: Final = (SUPERVISOR, DATA_FETCHER, DATA_ANALYST, CITATION_VERIFIER, HUMAN_CLARIFICATION)
@@ -64,11 +65,73 @@ _SIGNIFICANCE_WORDS: Final = re.compile(
 )
 
 
+def _fold(text: str) -> str:
+    """Accent-fold, normalize apostrophes, and casefold ``text`` for lexical checks."""
+    folded = unicodedata.normalize("NFKD", text.replace("\u2019", "'").replace("\u2018", "'"))
+    return "".join(c for c in folded if not unicodedata.combining(c)).casefold()
+
+
 def asks_for_significance(question: str) -> bool:
     """Whether a question asks if a change is statistically significant (#109)."""
-    folded = unicodedata.normalize("NFKD", question.replace("\u2019", "'"))
-    plain = "".join(c for c in folded if not unicodedata.combining(c)).casefold()
-    return _SIGNIFICANCE_WORDS.search(plain) is not None
+    return _SIGNIFICANCE_WORDS.search(_fold(question)) is not None
+
+
+# Unambiguous French interrogatives, inverted verb-pronoun forms, and common query phrases
+# matched on accent-folded, lower-case text.
+_FRENCH_MARKERS: Final = re.compile(
+    r"\b("
+    r"quelle|quelles|quel|quels|combien|pourquoi|est-ce|qu'est-ce"
+    r"|a-t-il|a-t-elle|sont-ils|sont-elles|ont-ils|ont-elles|y a-t-il|peut-on"
+    r"|esperance|chomage|statistiquement"
+    r")\b"
+)
+# French function words and domain terms that do not overlap with common English words.
+_FRENCH_WORDS: Final = re.compile(
+    r"\b("
+    r"le|la|les|des|du|au|aux|un|une|de|et|ou|en|dans|pour|avec|depuis|entre|sur|sous"
+    r"|chez|vers|mais|donc|comme|aussi|tres|tous|toutes|cette|ces|ce|cet|qui|que"
+    r"|sont|est|etait|etaient|ont|comment|taux|ecart|logements|femmes|hommes|naissance"
+    r"|evolue|evolution|prix"
+    r")\b"
+)
+# French elisions (l', d', qu', j', c', n') before a word.
+_FRENCH_ELISIONS: Final = re.compile(r"(?<!\w)(?:l|d|qu|j|c|n)'[a-z]")
+# Common English function words used to avoid classifying English questions that contain
+# French place names or loanwords (e.g. "de facto", "La Tuque") as French.
+_ENGLISH_WORDS: Final = re.compile(
+    r"\b("
+    r"the|what|how|which|where|when|why|who|was|were|is|are|did|does|have|has|had"
+    r"|with|from|since|between|about|than|that|this|these|those|and|for|of|in|to|by"
+    r")\b"
+)
+
+_MULTI_SERIES_RECIPES: Final = frozenset(
+    {"percentage_point_spread", "real_wage_change", "change_vs_standard_error"}
+)
+
+
+def question_language(question: str) -> Language:
+    """Return ``'fr'`` when ``question`` is written in French, otherwise ``'en'`` (#102).
+
+    Uses a small deterministic lexical check rather than a translation or language model,
+    and ignores accents alone so English questions naming Montréal or Québec stay ``'en'``.
+    """
+    plain = _fold(question)
+    if _FRENCH_MARKERS.search(plain) is not None:
+        return "fr"
+    fr_hits = len(set(_FRENCH_WORDS.findall(plain))) + len(set(_FRENCH_ELISIONS.findall(plain)))
+    en_hits = len(set(_ENGLISH_WORDS.findall(plain)))
+    return "fr" if fr_hits >= 2 and fr_hits > en_hits else "en"
+
+
+def french_titles_by_source(citations: Sequence[CitationEnvelope]) -> dict[str, str]:
+    """Map vector/series ID -> official French title when one is published."""
+    titles: dict[str, str] = {}
+    for citation in citations:
+        localized = localize_title(citation.enrichment.bilingual_title, "fr")
+        if not localized.fallback:
+            titles[citation.core.vector_id] = localized.text
+    return titles
 
 
 _FETCH_ARGS: Final = {
@@ -136,6 +199,52 @@ class RunResult:
         return asks_for_significance(self.question) and not any(
             a.recipe == SIGNIFICANCE_RECIPE for a in self.analyses
         )
+
+    @property
+    def language(self) -> Language:
+        """Detected language of the user's question (``'fr'`` or ``'en'``)."""
+        return question_language(self.question)
+
+
+def display_series(result: RunResult) -> list[FetchedSeries]:
+    """Return ``result.series`` with official French titles preferred for French questions."""
+    if result.language != "fr":
+        return list(result.series)
+    fr_titles = french_titles_by_source(result.citations)
+    if not fr_titles:
+        return list(result.series)
+    return [
+        FetchedSeries(
+            slot=item.slot,
+            source=item.source,
+            unit=item.unit,
+            rows=item.rows,
+            label=fr_titles.get(item.source, item.label),
+        )
+        for item in result.series
+    ]
+
+
+def display_analyses(result: RunResult) -> list[AnalysisResult]:
+    """Return ``result.analyses`` with French series titles for single-series analyses."""
+    if result.language != "fr":
+        return list(result.analyses)
+    fr_titles = french_titles_by_source(result.citations)
+    if not fr_titles:
+        return list(result.analyses)
+    localized: list[AnalysisResult] = []
+    for analysis in result.analyses:
+        cited_ids = {c.core.vector_id for c in analysis.artifact.citations}
+        if (
+            analysis.recipe not in _MULTI_SERIES_RECIPES
+            and len(cited_ids) <= 1
+            and analysis.artifact.source_series_id in fr_titles
+        ):
+            label = fr_titles[analysis.artifact.source_series_id]
+        else:
+            label = analysis.label
+        localized.append(AnalysisResult(analysis.recipe, analysis.artifact, label))
+    return localized
 
 
 @dataclass(frozen=True, slots=True)

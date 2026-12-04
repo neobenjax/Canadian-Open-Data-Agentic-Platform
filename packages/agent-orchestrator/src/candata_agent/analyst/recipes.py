@@ -293,10 +293,10 @@ def percentage_point_spread(
         else ("change_pct" if "change_pct" in table_b.column_names else value_col)
     )
 
-    if validate_units:
-        unit_a = _get_table_unit(table_a)
-        unit_b = _get_table_unit(table_b)
+    unit_a = _get_table_unit(table_a)
+    unit_b = _get_table_unit(table_b)
 
+    if validate_units:
         # 1. Fail loud if either input is explicitly incompatible (e.g. wage dollars or CPI index)
         if _is_explicitly_incompatible(unit_a, col_a):
             raise ValueError(
@@ -359,6 +359,15 @@ def percentage_point_spread(
             cits_list.append(citation_b)
     resolved_citations = tuple(cits_list)
 
+    pct_cols = ("change_pct", "annual_inflation_pct", "cagr_pct")
+    is_pct_col_a = col_a.lower() in pct_cols or col_a.lower().endswith("_pct")
+    is_pct_col_b = col_b.lower() in pct_cols or col_b.lower().endswith("_pct")
+    spread_unit = ""
+    if is_pct_col_a and is_pct_col_b:
+        spread_unit = "percent"
+    elif unit_a and unit_b and unit_a.lower() == unit_b.lower():
+        spread_unit = unit_a
+
     return SQLArtifact(
         source_series_id=source_series_id,
         sql_query=query.strip(),
@@ -366,6 +375,7 @@ def percentage_point_spread(
         rows=tuple(rows),
         citation=resolved_citations[0] if resolved_citations else None,
         citations=resolved_citations,
+        metadata={"unit": spread_unit} if spread_unit else {},
     )
 
 
