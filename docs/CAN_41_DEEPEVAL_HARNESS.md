@@ -20,11 +20,15 @@ uv sync --extra evals --extra agent
 # Ask the questions (needs ANTHROPIC_API_KEY): writes agent_evals/runs/agent_<UTC>.jsonl
 uv run python collaboration/benchmarks/run_agent_evals.py run
 uv run python collaboration/benchmarks/run_agent_evals.py run --only GT-05 GT-12
+uv run python collaboration/benchmarks/run_agent_evals.py run --model claude-sonnet-5-5 --only GT-05 GT-12
 
 # Grade a run file offline: writes <run>_report.json and <run>_report.md
 uv run python collaboration/benchmarks/run_agent_evals.py grade collaboration/benchmarks/agent_evals/runs/agent_demo_live_20261104.jsonl
 uv run python collaboration/benchmarks/run_agent_evals.py grade <runs.jsonl> --require-tier1   # exit 1 on any Tier 1 failure
 ```
+
+`--model` selects the Claude model ID passed to `ClaudePlanner` (defaulting to `DEFAULT_MODEL`)
+and records `claude:<model>` in each `AgentRun.planner` entry for multi-model comparisons.
 
 `--require-tier1` is the gate for CI (CAN-42): grade a committed or freshly recorded run file,
 and fail the job when any question fails Tier 1.

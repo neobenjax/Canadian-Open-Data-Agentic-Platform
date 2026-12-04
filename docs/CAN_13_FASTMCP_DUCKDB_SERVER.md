@@ -64,12 +64,12 @@ Under the 2026 Model Context Protocol specification, tools communicate behaviora
 | `query_valet_series` | `True` | `True` | `True` | Queries BoC Valet by series name (e.g. `V39079`), slices via DuckDB |
 | `query_valet_policy_rate` | `True` | `True` | `True` | Convenience tool for BoC target policy interest rate (`V39079`) |
 | `query_valet_cpi` | `True` | `True` | `True` | Convenience tool for BoC CPI measures (`total`, `common`, `median`, `trim`) |
-| `execute_sql_analytics` | `True` | `True` | `False` | Executes safe read-only SQL math over in-memory Arrow tables |
+| `execute_sql_analytics` | `True` | `True` | `False` | Executes read-only SQL math over in-memory Arrow tables inside a driver-locked DuckDB sandbox |
 
 ### Impact of Annotations:
 - **`readOnlyHint=True`**: Authorizes host clients (Claude Desktop, Cursor, Antigravity) to execute data lookups autonomously without surfacing manual confirmation prompts to the user.
 - **`idempotentHint=True`**: Informs the agent runtime that redundant calls with identical parameters produce deterministic, side-effect-free results.
-- **`openWorldHint=True`**: Signals to host safety systems that network calls hit external Canadian open-data APIs, while `False` on `execute_sql_analytics` confirms execution is strictly local within the sandboxed in-memory DuckDB instance.
+- **`openWorldHint=True`**: Signals to host safety systems that network calls hit external Canadian open-data APIs, while `False` on `execute_sql_analytics` reflects that SQL execution runs strictly locally inside the driver-locked in-memory DuckDB instance (`enable_external_access=False`, `lock_configuration=True`).
 
 ---
 
@@ -79,7 +79,20 @@ Located in `candata_mcp.engine`, the `DuckDBSlicingEngine` class provides:
 1. **Zero-Copy Arrow Conversion:** Converts connector `Observation` tuples directly into PyArrow Tables (`pa.Table.from_pydict`) with strongly-typed schemas (`date: string`, `value: float64`, `release_time: string`, `decimals: int64`).
 2. **Arrow Streaming SQL Execution:** Queries use DuckDB's native PyArrow streaming engine (`self._con.execute(query).arrow().read_all()`), eliminating redundant pandas allocations and native Python object overhead.
 3. **Payload Budget Enforcement (<3KB):** Every payload is checked against `MAX_PAYLOAD_BYTES = 3072`. If a query exceeds the 3KB threshold, the engine systematically pops data rows while preserving summary statistics (`min_date`, `max_date`, `avg_value`, `min_value`, `max_value`) and the official Two-Tier Citation Envelope, flagging `"truncated": True`.
-4. **SQL Security & Sandboxing:** `execute_analytics` enforces that queries start with `SELECT` or `WITH`, prohibits DDL/DML keywords (`INSERT`, `UPDATE`, `DELETE`, `DROP`, `ALTER`, `ATTACH`, `PRAGMA`), and enforces row limit clamping (`LIMIT 20`).
+4. **SQL Security & Sandboxing (Defense-in-Depth):**
+   - **Primary Boundary — DuckDB Driver-Level Lockdown (`enable_external_access=False`, `lock_configuration=True`):**
+     - When `DuckDBSlicingEngine()` initializes its own connection (`connection=None`), it opens `:memory:` with `config={"enable_external_access": False, "lock_configuration": True}`.
+     - `enable_external_access=False` disables filesystem and network I/O at the DuckDB driver level. This blocks read-only table functions that would otherwise pass `SELECT` and keyword checks—such as `read_text`, `read_csv` and `glob`, which raise `duckdb.PermissionException` (covered in `tests/test_duckdb_engine.py`).
+     - `lock_configuration=True` prevents runtime configuration tampering (`SET` or `PRAGMA` attempts directly on the connection raise `duckdb.InvalidInputException`).
+     - **Caller-Supplied Connections (`validate_and_lock_connection`):** Any connection passed to `DuckDBSlicingEngine(connection=..., require_prelocked=...)` is validated by `validate_and_lock_connection`:
+       - Non-`duckdb.DuckDBPyConnection` objects raise `TypeError`; closed/unusable connections or connections with any file-backed/attached on-disk database in `duckdb_databases()` raise `DuckDBSecurityError`.
+       - A connection already locked in a safe state (`lock_configuration=True`, `enable_external_access=False`) is accepted as-is.
+       - A connection already locked in an unsafe state (`lock_configuration=True`, `enable_external_access=True`) cannot be secured and immediately raises `DuckDBSecurityError`.
+       - An unlocked in-memory connection (`lock_configuration=False`) raises `DuckDBSecurityError` when `require_prelocked=True`; otherwise, `validate_and_lock_connection` executes `SET enable_external_access = false` and `SET lock_configuration = true`, then re-queries `duckdb_settings()` to verify both settings took effect (raising `DuckDBSecurityError` if verification fails).
+   - **Secondary Defense-in-Depth — Query Filtering & Row-Limit Clamping (`execute_analytics`):**
+     - **Prefix Check:** Strips `sql_query` and requires it to start with `SELECT` or `WITH` (case-insensitive), raising `ValueError` otherwise.
+     - **Keyword Blocklist (`_FORBIDDEN_SQL_KEYWORDS`):** Case-insensitive word-boundary regex rejecting 17 keywords (`INSERT`, `UPDATE`, `DELETE`, `DROP`, `ALTER`, `CREATE`, `ATTACH`, `DETACH`, `COPY`, `PRAGMA`, `CALL`, `INSTALL`, `LOAD`, `SET`, `EXPORT`, `CHECKPOINT`, `VACUUM`), raising `ValueError`.
+     - **Row-Limit Clamping:** Wraps the query as `SELECT * FROM ({stripped}) LIMIT {max_rows}` (default `max_rows=20`) before streaming results via Arrow.
 
 ---
 
