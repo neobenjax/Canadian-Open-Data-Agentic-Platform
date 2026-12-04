@@ -476,6 +476,21 @@ class CitationVerifier:
                     official_release=release,
                 )
 
+        target = (
+            f"package {core.table_id}"
+            if is_package_citation
+            else f"resource {core.vector_id} in package {core.table_id}"
+        )
+        if not release:
+            return ClaimVerdict(
+                claim,
+                VerdictCode.VERIFIED,
+                f"{target} matches Open Government Canada CKAN; "
+                "release date not checked: no metadata_modified published",
+                official_value=official_value,
+                official_release=release,
+            )
+
         cited = enrichment.release_or_revision_date
         same, stale = _compare_release(cited, release)
         if not same:
@@ -484,15 +499,10 @@ class CitationVerifier:
                 VerdictCode.STALE_RELEASE if stale else VerdictCode.RELEASE_MISMATCH,
                 f"cited release {cited}, official release {release} for {core.vector_id} "
                 f"in package {core.table_id}"
-                + ("; the dataset was modified since" if stale else ""),
+                + ("; the dataset was modified since (package metadata or data)" if stale else ""),
                 official_value=official_value,
                 official_release=release,
             )
-        target = (
-            f"package {core.table_id}"
-            if is_package_citation
-            else f"resource {core.vector_id} in package {core.table_id}"
-        )
         return ClaimVerdict(
             claim,
             VerdictCode.VERIFIED,

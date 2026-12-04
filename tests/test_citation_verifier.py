@@ -628,6 +628,41 @@ async def test_ckan_stale_release_date_is_flagged() -> None:
     v = await verifier(ckan=fake).verify_claim(Claim(citation))
     assert v.code is VerdictCode.STALE_RELEASE
     assert v.official_release == "2026-02-01T09:00:00"
+    assert "the dataset was modified since (package metadata or data)" in v.message
+
+
+async def test_ckan_package_without_metadata_modified_notes_release_not_checked() -> None:
+    detail = ckan_dataset(metadata_modified=None)
+    fake = FakeCKAN(dataset=detail)
+    v = await verifier(ckan=fake).verify_claim(Claim(detail.citation()))
+    assert v.code is VerdictCode.VERIFIED, v.message
+    assert v.passed
+    assert v.official_release is None
+    assert "release date not checked" in v.message
+    assert "metadata_modified" in v.message
+
+
+async def test_ckan_resource_without_metadata_modified_notes_release_not_checked() -> None:
+    fake = FakeCKAN(
+        dataset=ckan_dataset(metadata_modified=None),
+        datastore=ckan_datastore_result(metadata_modified=None),
+    )
+    citation = ckan_datastore_result(metadata_modified=None).citation()
+    v = await verifier(ckan=fake).verify_claim(Claim(citation))
+    assert v.code is VerdictCode.VERIFIED, v.message
+    assert v.passed
+    assert v.official_release is None
+    assert "release date not checked" in v.message
+    assert "metadata_modified" in v.message
+
+    row_citation = replace(
+        citation,
+        enrichment=replace(citation.enrichment, coordinate="row=1, field=annual_mean_temp"),
+    )
+    v_val = await verifier(ckan=fake).verify_claim(Claim(row_citation, 9.4))
+    assert v_val.code is VerdictCode.VERIFIED, v_val.message
+    assert v_val.official_value == 9.4
+    assert "release date not checked" in v_val.message
 
 
 async def test_ckan_value_mismatch_is_flagged() -> None:
