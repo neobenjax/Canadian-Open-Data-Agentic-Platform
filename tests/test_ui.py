@@ -378,6 +378,37 @@ def test_page_shows_evidence_tabs_a_badge_per_result_and_the_flag_count() -> Non
     assert at.chat_input[0].placeholder == "Ask a follow-up…"
 
 
+def test_page_says_when_a_result_differs_from_its_verified_inputs() -> None:
+    """#116: the series verified, but a result does not match the step computed again."""
+    turn = RunResult("How many housing units started in 2025 vs 2024?")
+    turn.series.append(series("v42127955", "Units", row("2025", 26087.0)))
+    changed = artifact("v42127955")
+    turn.analyses.append(AnalysisResult("calendar_year_aggregation", changed, "Housing starts"))
+    turn.verification = {
+        "passed": False,
+        "verdicts": [verdict("v42127955", True)],
+        "results": [
+            {
+                "step_id": 2,
+                "recipe": "calendar_year_aggregation",
+                "artifact_id": changed.artifact_id,
+                "source_series_id": "v42127955",
+                "passed": False,
+                "message": "row 1 aggregated_total: recorded 27000.0, computed again 26087.0",
+            }
+        ],
+    }
+    at = page_with(turn)
+
+    assert not at.exception
+    text = " ".join(m.value for m in at.markdown)
+    assert "⚠️ not verified (result differs when computed again)" in text
+    errors = [e.value for e in at.error]
+    assert any("All cited series verified (1 of 1), but 1 computed result(s)" in e for e in errors)
+    assert any("recorded 27000.0, computed again 26087.0" in e for e in errors)
+    assert not at.success
+
+
 def test_page_flags_comparison_missing_prior_period() -> None:
     """When a comparison recipe has no prior value (lag_value is None), the UI flags it."""
     turn = RunResult("How many housing units started in 2025 vs 2024?")
