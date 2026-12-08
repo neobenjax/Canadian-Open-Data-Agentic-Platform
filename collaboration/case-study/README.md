@@ -23,9 +23,12 @@ missing. Nothing here claims more than a committed test, run file or official so
    questions). A full live run of `collaboration/benchmarks/run_agent_evals.py run` needs an API
    key. Nothing measured supports "12 seconds".
 3. **Re-run the CanData-MCP baseline arm on `main`.** The committed arm is from 2026-10-22 and
-   scored 3 of 15. Re-running it is tracked in #54 (BEN-58).
-4. **Re-test the fixed problems live.** Two fixes merged on 2026-11-24 and 2026-11-25 (#106,
-   #107) and have not been re-run in a live session.
+   scored 3 of 15. #114 re-ran it on `main` on 2026-11-25: 11 correct, 4 partial, 0 declined
+   (closed #54, BEN-58).
+4. **Re-test the fixed problems live.** The live run of 2026-11-25 (#113) re-tested #106 and
+   #107. The page now flags GT-05's missing prior year but the planner still returns only 2025,
+   and the #107 rate check made four comparison plans end in a failed step (#112, fix in open
+   PR #115). #108 and #111 merged on 2026-11-26 and were checked live on their branches.
 5. **Decide where the report is published.** The repository does not say. Options: this folder,
    the docs portal, or the portfolio site.
 6. **Align the owner.** `TASKS.md` lists Yassir and Samir; BEN-36 in Linear lists Samir as owner
@@ -36,15 +39,16 @@ missing. Nothing here claims more than a committed test, run file or official so
 These are the open and recent issues behind the findings. Re-check their status before
 publishing.
 
-| Issue | Linear | What it covers | State on 2026-11-25 |
+| Issue | Linear | What it covers | State on 2026-12-01 |
 |---|---|---|---|
-| #109 | BEN-77 | Significance questions get no answer, though standard errors are verified | Open, Sprint 7 |
-| #103 | BEN-75 | A wrong "no table" decline; PR #108 | Open |
+| #109 | BEN-77 | Significance questions get no answer, though standard errors are verified | Closed by PR #111 (2026-11-26) |
+| #103 | BEN-75 | A wrong "no table" decline | Closed by PR #108 (2026-11-26) |
 | #102 | BEN-76 | A French question answered in English; a wrong axis label | Open |
 | #80 | BEN-69 | No plain-language answer line | Open |
-| #79 | BEN-68 | GT-09 uses all 12 planning turns and shows a raw error | Open |
-| #54 | BEN-58 | Re-run the CanData-MCP baseline arm on `main` | Open |
-| #55 | BEN-59 | The harness targets 30 questions but the benchmark has 15 | Open |
+| #79 | BEN-68 | GT-09 uses all 12 planning turns and shows a raw error | Open; fix in PR #117 (open) |
+| #112 | BEN-78 | Four correct comparison answers end in a failed spread step | Open; fix in PR #115 (open) |
+| #54 | BEN-58 | Re-run the CanData-MCP baseline arm on `main` | Closed by PR #114 (2026-11-26) |
+| #55 | BEN-59 | The harness targets 30 questions but the benchmark has 15 | Closed (2026-11-28) |
 | #78, #101 | BEN-67, BEN-74 | Missing prior year; wrong spread | Closed by PRs #106 and #107 |
 
 ## Rules for every section
