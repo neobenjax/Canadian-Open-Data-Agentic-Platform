@@ -255,9 +255,9 @@ on 2026-11-26.
 
 Other findings, all tracked in the repository:
 
-| Finding | Issue | State on 2026-12-04 |
+| Finding | Issue | State on 2026-12-09 |
 |---|---|---|
-| A question in French answered in English; an axis labelled "percentage points" for years | #102 | Open; fix in PR #130 |
+| A question in French answered in English; an axis labelled "percentage points" for years | #102 | Closed by PR #130 (2026-12-04): the page says the reply is in English and shows French series titles; the axis is labelled by the input unit |
 | No plain-language answer line above the tables | #80 | Open |
 | Follow-up questions lost the previous question | BEN-62 | Fixed by PR #87 (2026-11-11) |
 | The pause-and-ask step for ambiguous place names was not exercised live | #81, #99 | Run by hand on 2026-11-15; the automated live test passed on 2026-11-17 |
@@ -337,8 +337,8 @@ uv run python collaboration/benchmarks/run_agent_evals.py run
   (CAN-41, PR #64).
 - **Pilot and researcher sessions:** `collaboration/user-testing/pilot_results.md` and
   `collaboration/user-testing/researcher_sessions_results.md`.
-- **Fixes since the run:** PR #115 (#112) and PR #117 (#79), both merged 2026-12-02. Open: PRs
-  #120, #130 and #131.
+- **Fixes since the run:** PR #115 (#112) and PR #117 (#79), both merged 2026-12-02, and PR #130
+  (#102), merged 2026-12-04. Open: PRs #120 and #131.
 - **Section drafts this report is built from:** `CAN_55_framing_and_claims_DRAFT.md`,
   `CAN_55_evaluation_method_and_results_DRAFT.md`, `CAN_55_user_testing_and_lessons_DRAFT.md`
   and `CAN_55_manual_research_protocol.md`.
