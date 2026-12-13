@@ -353,3 +353,153 @@ async def test_live_ottawa_follow_up_pauses_and_resumes_with_the_chosen_member(
         assert isinstance(last, RunFinished) and last.result.clarification is None
         assert last.result.verified
         assert "v42127775" in {s.source for s in last.result.series}
+
+
+# ---------------------------------------------------------------------------------------------
+# #57: parents and French names in find_members, and options that say which place is which
+# ---------------------------------------------------------------------------------------------
+
+ONTARIO, LANARK = 35, 3509
+SMITHS_FALLS_FR = "Smiths Falls (Ontario)"
+ASK_EITHER = {
+    "term": "Smiths Falls",
+    "table_id": TABLE,
+    "dimension_position": 1,
+    "question": "Which Smiths Falls do you mean?",
+    "member_ids": [CA, TOWN],
+}
+
+
+class SmithsFallsWithParents(FakeStatCan):
+    """The two Smiths Falls under different parents, with French names, as WDS gives them."""
+
+    async def get_cube_metadata(self, product_id: int | str) -> CubeMetadata:
+        geo = Dimension(
+            1,
+            "Geography",
+            "Géographie",
+            False,
+            (
+                DimensionMember(ONTARIO, None, "Ontario", "Ontario", None),
+                DimensionMember(LANARK, ONTARIO, "Lanark, Ontario", "Lanark, Ontario", None),
+                DimensionMember(CA, ONTARIO, "Smiths Falls, Ontario", SMITHS_FALLS_FR, None),
+                DimensionMember(TOWN, LANARK, "Smiths Falls, Ontario", SMITHS_FALLS_FR, None),
+                DimensionMember(OTTAWA, ONTARIO, "Ottawa, Ontario", "Ottawa (Ontario)", None),
+            ),
+        )  # fmt: skip
+        sex = Dimension(
+            2,
+            "Sex",
+            "Sexe",
+            False,
+            (
+                DimensionMember(1, None, "Both sexes", "Les deux sexes", None),
+                DimensionMember(2, 1, "Males", "Hommes", None),
+            ),
+        )
+        return CubeMetadata(
+            34100154, None, "Housing starts", None, None, None, None, 6, "Monthly", (geo, sex)
+        )
+
+
+def planner_on_parents(*responses: Any) -> tuple[Any, Any]:
+    planner, client = planner_with(*responses)
+    planner._statcan = SmithsFallsWithParents()  # pyright: ignore[reportPrivateUsage]
+    return planner, client
+
+
+async def test_find_members_gives_parents_and_french_names_and_matches_french() -> None:
+    planner, client = planner_on_parents(
+        message(
+            tool_use("t1", "find_members", {"table_id": TABLE, "dimension": "", "query": "smiths"})
+        ),
+        message(
+            tool_use(
+                "t2", "find_members", {"table_id": TABLE, "dimension": "Sex", "query": "hommes"}
+            )
+        ),
+        message(tool_use("t3", "decline", {"reason": "test"})),
+    )
+    await planner.plan(QUESTION)
+
+    found = json.loads(client.messages.requests[1]["messages"][-1]["content"][0]["content"])
+    assert found["dims"][0]["matches"] == [
+        {"member_id": CA, "name": "Smiths Falls, Ontario", "name_fr": "Smiths Falls (Ontario)",
+         "parent_member_id": ONTARIO, "parent": "Ontario", "same_name_as_another_member": True},
+        {"member_id": TOWN, "name": "Smiths Falls, Ontario", "name_fr": "Smiths Falls (Ontario)",
+         "parent_member_id": LANARK, "parent": "Lanark, Ontario",
+         "same_name_as_another_member": True},
+    ]  # fmt: skip
+    french = json.loads(client.messages.requests[2]["messages"][-1]["content"][0]["content"])
+    (sex,) = french["dims"]
+    assert sex["matches"] == [
+        {"member_id": 2, "name": "Males", "name_fr": "Hommes", "parent_member_id": 1,
+         "parent": "Both sexes"},
+    ]  # fmt: skip  # matched on the French name only; the same name in both is not repeated
+
+
+async def test_shared_names_are_offered_with_their_parent() -> None:
+    find = {"table_id": TABLE, "dimension": "Geography", "query": "Smiths Falls"}
+    ask_args = ASK_EITHER
+    planner, _ = planner_on_parents(
+        message(tool_use("t1", "find_members", find)),
+        message(tool_use("t2", "request_clarification", ask_args)),
+    )
+    result = await planner.plan(QUESTION)
+    assert result.clarification is not None
+    assert [(c.member_id, c.name) for c in result.clarification.candidates] == [
+        (CA, "Smiths Falls, Ontario (in Ontario)"),
+        (TOWN, "Smiths Falls, Ontario (in Lanark, Ontario)"),
+    ]
+
+
+async def test_the_graph_resumes_with_a_parent_label_and_answers_again(
+    saver: AsyncSqliteSaver,
+) -> None:
+    """#57 / guardrail 26: the real planner pauses with labelled options, the user answers
+    with the exact label, the run finishes verified, and the thread takes a second question."""
+    find = {"table_id": TABLE, "dimension": "Geography", "query": "Smiths Falls"}
+    ask_args = ASK_EITHER
+    lookup = {"table_id": TABLE, "coordinate": str(TOWN)}
+    planner, _ = planner_on_parents(
+        message(tool_use("t1", "find_members", find)),
+        message(tool_use("t2", "request_clarification", ask_args)),
+        message(tool_use("t3", "find_members", find)),  # planning again with the choice
+        message(tool_use("t4", "lookup_series", lookup)),
+        message(tool_use("t5", "submit_plan", submit(GT05_DRAFT))),
+        message(tool_use("t6", "lookup_series", lookup)),  # the second question
+        message(tool_use("t7", "submit_plan", submit(GT05_DRAFT))),
+    )
+    statcan = FakeStatCan()
+    app = build_agent_graph(planner=planner, statcan=statcan, valet=FakeValet(), checkpointer=saver)
+
+    await app.ainvoke(ask(QUESTION), CONFIG)
+    payload = await paused_payload(app)
+    assert [o["name"] for o in payload["options"]] == [
+        "Smiths Falls, Ontario (in Ontario)",
+        "Smiths Falls, Ontario (in Lanark, Ontario)",
+    ]
+
+    done = await app.ainvoke(Command(resume="smiths falls, ontario (in lanark, ontario)"), CONFIG)
+    assert done["verification"]["passed"]
+    contents = [m.content for m in done["messages"]]
+    assert (
+        'Clarified: "Smiths Falls" means Smiths Falls, Ontario (in Lanark, Ontario) (member 2).'
+        in contents
+    )
+    chosen = (await app.aget_state(CONFIG)).values["scratchpad"][CLARIFICATIONS]
+    assert [c["member_id"] for c in chosen] == [TOWN]
+
+    again = await app.ainvoke(
+        {"messages": (AgentMessage(role=MessageRole.USER, content="And in Smiths Falls?"),)},
+        CONFIG,
+    )
+    assert again["verification"]["passed"]
+    assert any(c.startswith("Needs clarification:") for c in (m.content for m in again["messages"]))
+
+    history = [h async for h in app.aget_state_history(CONFIG)]
+    paused = next(h for h in reversed(history) if h.next == (HUMAN_CLARIFICATION,))
+    assert paused.values["active_interrupt"].interrupt_type == "ambiguous_member"
+    restored = (await app.aget_state(CONFIG)).values
+    asked = [m.content for m in restored["messages"] if m.role == MessageRole.USER]
+    assert asked == [QUESTION, "And in Smiths Falls?"]  # the reducer kept both turns

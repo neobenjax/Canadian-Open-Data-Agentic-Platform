@@ -32,6 +32,13 @@ supervisor --plan--------------> data_fetcher / data_analyst ... --> citation_ve
    - **Shared names are marked.** `find_members` marks every member whose name another member
      of the same dimension shares (`same_name_as_another_member`). The comparison ignores
      case, accents and spacing.
+   - **Each match says where it sits (#57).** A match also gives its parent member
+     (`parent_member_id` and `parent`) and its French name (`name_fr`, when it differs), and
+     the query matches English or French names. So the model can tell two members with the
+     same name apart, and a French term such as "femmes" finds "Women+".
+   - **Options say which place is which (#57).** A member whose name is shared is offered with
+     its parent, for example "Smiths Falls, Ontario (in Lanark, Ontario)", instead of the bare
+     name twice. The page and the "Clarified" message still add the member ID.
    - **Shared names are refused.** `lookup_series` refuses a coordinate that uses such a
      member until the user has chosen it. This is deterministic and doesn't depend on the
      model's judgment.
@@ -113,6 +120,16 @@ Run on `main` (4c42f49) with the live planner, in the Streamlit page.
   Smiths Falls members, so the live test used Ottawa-Gatineau. The agent was not run on
   Smiths Falls.
 - Seen in the same run: the 2024 value and the change were blank in the Ottawa result (#78).
+
+## Live check of parents and French names (Dec 2, #57)
+
+`find_members` against live WDS metadata:
+
+| Table | Query | Match |
+|---|---|---|
+| 14-10-0287-01 (Labour Force Survey) | `femmes` | 3 "Women+" (`name_fr` "Femmes+"), parent 1 "Total - Gender". Before #57 nothing matched |
+| 17-10-0009-01 (population estimates) | `québec` | 6 "Quebec" (`name_fr` "Québec"), parent 1 "Canada" |
+| 98-10-0002-01 (2021 Census) | `smiths falls` | 2529 "Smiths Falls", parent 2521 "Lanark" |
 
 ## Known gaps / follow-ups
 
