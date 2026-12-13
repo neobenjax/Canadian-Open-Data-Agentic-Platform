@@ -619,7 +619,9 @@ def _values_problem(
     """Why the values used for a range differ from the official ones, or None if they match.
 
     Each official value is compared at its published precision, like a single value claim.
-    A period with no official value, or an official value that was not used, also fails.
+    An official value that was not used fails, and so does a value used for a period with no
+    official value. A period carried with no value (a "not available" or suppressed row) passes
+    when the publisher has no value for it either.
     """
     unused = sorted(official.keys() - stated.keys())
     if unused:
@@ -627,6 +629,8 @@ def _values_problem(
     for period in sorted(stated):
         used = stated[period]
         if period not in official:
+            if used is None:
+                continue
             return f"a value was used for {period}, which has no official value in this range"
         value, places = official[period]
         tolerance = 0.5 * 10**-places
