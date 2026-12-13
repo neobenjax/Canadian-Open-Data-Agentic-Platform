@@ -16,6 +16,11 @@ dimension shares, ``lookup_series`` refuses such a member until the user has cho
 are only members ``find_members`` returned. ``plan(question, resolved=...)`` plans again with
 the user's choices.
 
+#57 members: ``find_members`` matches the query against English and French names, and gives
+each match its French name and its parent member, so two members with the same name can be
+told apart. A member whose name is shared is offered to the user with its parent in the
+label, so the options say which place each one is.
+
 #79 failures: a ``PlanningError`` carries a plain ``user_message`` and the tokens spent before
 it, and planning stops as soon as Claude repeats a call that was already rejected, instead of
 spending the rest of the turn budget on it. ``describe_planning_failure`` turns any planner
@@ -32,7 +37,7 @@ import json
 import logging
 import time
 import unicodedata
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Final, Protocol, cast
 
@@ -70,6 +75,7 @@ from candata_agent.supervisor.registry import (
 from candata_mcp.connectors.statcan_wds import (
     CubeMetadata,
     CubeSearchResult,
+    DimensionMember,
     StatCanSeriesResult,
 )
 
@@ -94,6 +100,10 @@ class StatCanDiscovery(Protocol):
 
     async def get_data_from_cube(
         self, product_id: int | str, coordinate: str, latest_n: int = 1
+    ) -> StatCanSeriesResult: ...
+
+    async def get_data_by_reference_period(
+        self, vector_id: int | str, start: str, end: str | None = None
     ) -> StatCanSeriesResult: ...
 
 
@@ -178,6 +188,9 @@ class _Session:
 
     resolved: frozenset[tuple[str, int, int]] = frozenset()
     confirmed: set[str] = field(default_factory=set[str])  # vectors lookup_series returned
+    published: dict[str, tuple[str, str]] = field(
+        default_factory=dict[str, tuple[str, str]]
+    )  # vector -> first and last periods with a published value
     members: dict[DimensionKey, dict[int, str]] = field(
         default_factory=dict[DimensionKey, dict[int, str]]
     )  # members find_members returned
@@ -226,6 +239,10 @@ Rules:
   say so in the objective; never treat a change as significant without one.
 - If official data cannot answer the question (the series is not published for that geography,
   period or breakdown), call decline with the reason instead of planning around it.
+- lookup_series returns first_reference_period and latest_reference_period, the first and last
+  periods with a published value. If the question asks for a period before the first or after
+  the latest, call decline and name the period the series starts or ends; do not fetch a
+  nearby period instead.
 - If the question would combine figures for different reference years (for example income
   from the 2021 Census, which refers to 2020, with a 2025 rent), call decline: name both
   reference years, and name a same-year official series if there is one (for incomes, the
@@ -393,7 +410,9 @@ class ClaudePlanner:
                 if call.name == "submit_plan":
                     try:
                         plan = validate_plan(
-                            PlanDraft.model_validate(call.input), confirmed_vectors=confirmed
+                            PlanDraft.model_validate(call.input),
+                            confirmed_vectors=confirmed,
+                            published=session.published,
                         )
                     except PlanValidationError as error:
                         problem = "\n".join(error.problems)
@@ -470,6 +489,9 @@ class ClaudePlanner:
         took = int((time.perf_counter() - started) * 1000)
         if call.name == "lookup_series":
             session.confirmed.add(str(payload["vector_id"]))
+            first, latest = payload["first_reference_period"], payload["latest_reference_period"]
+            if first and latest:
+                session.published[str(payload["vector_id"])] = (first, latest)
         audit.append(record(turn, call.name, args, "ok", duration_ms=took))
         return _tool_result(call.id, json.dumps(untrusted(payload), ensure_ascii=False), False)
 
@@ -500,8 +522,9 @@ class ClaudePlanner:
             for dim in meta.dimensions:
                 if dimension_filter and dimension_filter not in _fold(dim.name_en):
                     continue
-                matches = [m for m in dim.members if wanted in _fold(m.name_en)]
+                matches = [m for m in dim.members if _matches(m, wanted)]
                 key = (table_key(str(args["table_id"])), dim.position_id)
+                by_id = {m.member_id: m for m in dim.members}
                 by_name: dict[str, list[int]] = {}
                 for m in dim.members:
                     by_name.setdefault(_fold(m.name_en), []).append(m.member_id)
@@ -512,14 +535,16 @@ class ClaudePlanner:
                 session.same_name[key] = {k: v for k, v in twins.items() if v}
                 session.dimension_names[key] = dim.name_en
                 shown = matches[:MAX_MEMBERS]
-                session.members.setdefault(key, {}).update({m.member_id: m.name_en for m in shown})
+                session.members.setdefault(key, {}).update(
+                    {m.member_id: _label(m, by_id, bool(twins[m.member_id])) for m in shown}
+                )
                 dimensions.append(
                     {
                         "position": dim.position_id,
                         "dimension": dim.name_en,
                         "member_count": len(dim.members),
                         "matches": [
-                            {"member_id": m.member_id, "name": m.name_en}
+                            _member(m, by_id)
                             | ({"same_name_as_another_member": True} if twins[m.member_id] else {})
                             for m in shown
                         ],
@@ -531,15 +556,35 @@ class ClaudePlanner:
             series = await self._statcan.get_data_from_cube(
                 str(args["table_id"]), str(args["coordinate"]), latest_n=1
             )
-            latest = series.observations[-1].ref_per if series.observations else None
+            first, latest = await self._published_range(str(args["table_id"]), series)
             return {
                 "vector_id": f"v{series.vector_id}",
                 "coordinate": series.coordinate,
                 "series_title": series.series_title_en,
                 "unit": series.unit,
+                "first_reference_period": first,
                 "latest_reference_period": latest,
             }
         raise ValueError(f"unknown tool {name!r}")
+
+    async def _published_range(
+        self, table_id: str, series: StatCanSeriesResult
+    ) -> tuple[str | None, str | None]:
+        """The first and last periods with a published value, over the table's own range.
+
+        WDS can return placeholder points with no value (status ".." for not available) before
+        a series starts: v3823103 has points from 1987 but its first value is 1992. So the range
+        comes from the values, not from the table's start date (#59, GT-15).
+        """
+        meta = await self._statcan.get_cube_metadata(table_id)
+        if not (meta.start_date and meta.end_date):
+            latest = [o.ref_per for o in series.observations if o.value is not None]
+            return None, latest[-1] if latest else None
+        history = await self._statcan.get_data_by_reference_period(
+            series.vector_id, meta.start_date[:10], meta.end_date[:10]
+        )
+        valued = [o.ref_per for o in history.observations if o.value is not None]
+        return (valued[0], valued[-1]) if valued else (None, None)
 
 
 def _ambiguous_member(table_id: str, coordinate: str, session: _Session) -> str | None:
@@ -619,6 +664,34 @@ def _with_turn_cache(messages: list[BetaMessageParam]) -> list[BetaMessageParam]
     return out
 
 
+def _matches(member: DimensionMember, wanted: str) -> bool:
+    """Whether the folded query is in the member's English or French name (#57)."""
+    names = (member.name_en, member.name_fr or "")
+    return any(wanted in _fold(name) for name in names if name)
+
+
+def _member(member: DimensionMember, by_id: Mapping[int, DimensionMember]) -> dict[str, Any]:
+    """One ``find_members`` match: its names and, when it has one, its parent member."""
+    found: dict[str, Any] = {"member_id": member.member_id, "name": member.name_en}
+    if member.name_fr and member.name_fr != member.name_en:
+        found["name_fr"] = member.name_fr
+    parent = by_id.get(member.parent_member_id) if member.parent_member_id else None
+    if parent is not None:
+        found["parent_member_id"] = parent.member_id
+        found["parent"] = parent.name_en
+    return found
+
+
+def _label(member: DimensionMember, by_id: Mapping[int, DimensionMember], shared: bool) -> str:
+    """The name a user chooses from. A shared name gets its parent, so the options say which
+    place each one is, not only its member ID (#57, guardrail 6). The page and the "Clarified"
+    message add the member ID themselves."""
+    parent = by_id.get(member.parent_member_id) if member.parent_member_id else None
+    if not shared or parent is None:
+        return member.name_en
+    return f"{member.name_en} (in {parent.name_en})"
+
+
 def _fold(text: str) -> str:
     """Accent-, case- and spacing-insensitive form for matching member names."""
     decomposed = unicodedata.normalize("NFKD", " ".join(text.split()))
@@ -667,8 +740,9 @@ PLANNER_TOOLS: Final[list[BetaToolParam]] = [
     ),
     _strict(
         "find_members",
-        "List a table's dimensions and the members whose name contains the query. "
-        "Use an empty dimension to search every dimension.",
+        "List a table's dimensions and the members whose English or French name contains the "
+        "query, with each member's French name and parent member. Use an empty dimension to "
+        "search every dimension.",
         {"table_id": _STRING, "dimension": _STRING, "query": _STRING},
         ["table_id", "dimension", "query"],
     ),

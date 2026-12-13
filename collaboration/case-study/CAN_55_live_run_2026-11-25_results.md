@@ -78,7 +78,9 @@ failures and declines.
 1. **Four correct answers ended in a failed step (#112, BEN-78).** For GT-08, GT-10, GT-11
    and GT-12 the plan added a `percentage_point_spread` step that reads the raw series, not
    the growth rates just computed. The rate check from #107 rejects it, and the citations show
-   "not checked". GT-12 was verified in the 2026-11-04 harness and the 2026-11-09 pilot.
+   "not checked". GT-12 was verified in the 2026-11-04 harness, which used fixed plans with no
+   planner, and in the 2026-11-09 pilot, which used the live planner. #114 (the CanData-MCP
+   baseline re-run on `main`) has since merged.
 2. **#106 flags the missing prior year but does not fix it.** GT-05 now shows a warning, but
    the planner still returns only 2025.
 3. **GT-09 still fails** with a raw error after 12 turns (#79).
@@ -87,7 +89,10 @@ failures and declines.
    and apartment structures of three units and over). GT-07's income series differs.
 5. **GT-03 and GT-04 never state an answer.** The agent loaded the right series, but no step
    computed the comparison, and the page says "no computed result".
-6. **Both refusals were correct.**
+6. **Both refusals were correct.** One detail in GT-15: the agent's decline text says the
+   Toronto series "starts in 1987". Table 34-10-0133-01 does start in 1987, but the Toronto
+   two-bedroom series (v3823103) has its first value in 1992 (`gta_ground_truth_v1.json`). The
+   decline was right; the stated start year is about the table, not the series.
 
 ## 6. What this does and does not show
 
