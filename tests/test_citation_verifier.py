@@ -249,6 +249,12 @@ async def test_a_range_claim_checks_every_value_used() -> None:
     extra = await check.verify_claim(
         Claim(citation, values={"2023-01-01": 1900.0, "2024-01-01": 1972.0, "2025-01-01": 2045.0})
     )
+    placeholder = await check.verify_claim(
+        Claim(citation, values={"2023-01-01": None, "2024-01-01": 1972.0, "2025-01-01": 2045.0})
+    )
+    missing = await check.verify_claim(
+        Claim(citation, values={"2024-01-01": None, "2025-01-01": 2045.0})
+    )
 
     assert exact.code is VerdictCode.VERIFIED
     assert changed.code is VerdictCode.VALUE_MISMATCH
@@ -257,7 +263,11 @@ async def test_a_range_claim_checks_every_value_used() -> None:
     assert "2024-01-01 was not among the values used" in dropped.message
     assert extra.code is VerdictCode.VALUE_MISMATCH
     assert "2023-01-01, which has no official value" in extra.message
-    assert len(source.calls) == 4  # one fetch per claim, however many values it carries
+    # a "not available" row carried as None matches a period the publisher has no value for
+    assert placeholder.code is VerdictCode.VERIFIED
+    assert missing.code is VerdictCode.VALUE_MISMATCH
+    assert "used no value for 2024-01-01, official 1972" in missing.message
+    assert len(source.calls) == 6  # one fetch per claim, however many values it carries
 
 
 async def test_range_values_use_published_precision_for_valet() -> None:
