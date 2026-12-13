@@ -1,7 +1,7 @@
 # Can an AI assistant give exact, traceable answers from Canadian official statistics?
 
 **CAN-55 case study: manual research, general AI assistants and the CanData agent.**
-Samir and Yassir · status as of 2026-12-04
+Samir and Yassir · status as of 2026-12-13
 
 Every number in this report comes from a committed run file, report or official table, listed
 under [Sources](#10-sources). Where something was not measured, the report says so.
@@ -182,12 +182,11 @@ These fixes merged after the run. **None has been re-run with the live planner**
 |---|---|---|---|
 | Four right answers ended in a failed spread step (#112) | PR #115: a spread can compare the two changes, and a failed step no longer hides the verified steps before it | 2026-12-02 | The four plans run through the real graph against live StatCan, with the planner step scripted: all four verified 2 of 2 |
 | GT-09 used all 12 turns and showed a raw error (#79) | PR #117: one plain line, a stop on a repeated rejected call, and a prompt rule to decline mixed reference years | 2026-12-02 | Offline tests; GT-09 not yet re-run with a live model |
+| GT-15 asked for a year before the series starts and failed at fetch time (#59) | PR #120: the planner sees each series' first and last published values, and a fetch outside them is rejected, so the decline names 1992 | 2026-12-13 | Offline graph test: GT-15 declines, then GT-05 is answered on the same thread; not yet re-run with a live model |
 
-Still open on 2026-12-04:
+Still open on 2026-12-13:
 - **GT-05's missing prior year:** the warning works; the planner still doesn't always load
   both years.
-- **GT-15's start year:** PR #120 (open) has the planner see each series' first published
-  value, so a decline names 1992.
 - **Checking the calculation, not only the series:** PR #131 (open) checks every input value
   against the publisher and recomputes each result before the page says "verified".
 
@@ -245,8 +244,11 @@ The most useful findings came from AI-played researchers using the live agent (a
 
 In each case the cited series matched the publisher. The banner checked the sources, not
 whether the answer was complete or the calculation right. That is the main lesson of this
-study: **verifying citations is necessary but not sufficient.** PR #131 (open) closes the
-remaining gap by recomputing every result from the verified inputs.
+study: **verifying citations is necessary but not sufficient.** PR #131 (open) narrows the
+gap: it checks every input value against the publisher and recomputes each result, so it
+catches a result changed after it was computed and inputs that differ from the publisher's. It
+doesn't catch a wrong method for the question. Recomputing repeats the same recipe, so the
+-150.8 case would still pass; PR #107's rate checks and `real_wage_change` recipe address that one.
 
 **Declines were the strongest behaviour.** Five of six declines in the sessions were accurate
 and specific: they named the table and said what the tools can't do. The sixth wrongly said no
@@ -255,7 +257,7 @@ on 2026-11-26.
 
 Other findings, all tracked in the repository:
 
-| Finding | Issue | State on 2026-12-09 |
+| Finding | Issue | State on 2026-12-13 |
 |---|---|---|
 | A question in French answered in English; an axis labelled "percentage points" for years | #102 | Closed by PR #130 (2026-12-04): the page says the reply is in English and shows French series titles; the axis is labelled by the input unit |
 | No plain-language answer line above the tables | #80 | Open |
@@ -271,7 +273,7 @@ Other findings, all tracked in the repository:
 | Our server answers as many questions, faster, with no false claims | **Yes, with caveats:** 11 correct, 4 partial, median 18.1 s, 0 false claims. One run per arm, and the comparison arms are a month older |
 | Our server's citations can be trusted without checking | **No:** 25 unverified IDs |
 | The agent states no invented figures | **Yes, on the 15 benchmark questions:** every stated value came from an official series through a fixed recipe |
-| The agent answers correctly and completely | **Not yet:** 9 of 15 values right on 2026-11-25, 4 of them behind a failed step since fixed, and three cases of "verified" over an incomplete or wrong answer in testing |
+| The agent answers correctly and completely | **Not yet:** 9 of 15 values right on 2026-11-25, 4 of them behind a failed step (fix merged, not re-run), and three cases of "verified" over an incomplete or wrong answer in testing |
 | "12 seconds" for the agent end to end | **No:** median 25.9 s with the live planner. With fixed plans, the data path takes under a second |
 | "4 hours" of manual research | **Not measured:** one attempt by one team member ended without a figure |
 | How real researchers use or trust the agent | **Not tested:** the researcher sessions were played by an AI |
@@ -306,8 +308,8 @@ Other findings, all tracked in the repository:
 2. Time two or three people from outside the project on GT-01, GT-05 and GT-12, using the
    protocol.
 3. Record token cost per question in the harness.
-4. Merge PR #131, so "verified" means the result was recomputed from checked inputs, not only
-   that its sources exist.
+4. Merge PR #131, so "verified" also means every input matched the publisher and each result
+   was recomputed from them. It still won't mean the method fits the question.
 
 ## 9. Reproduce
 
@@ -338,7 +340,7 @@ uv run python collaboration/benchmarks/run_agent_evals.py run
 - **Pilot and researcher sessions:** `collaboration/user-testing/pilot_results.md` and
   `collaboration/user-testing/researcher_sessions_results.md`.
 - **Fixes since the run:** PR #115 (#112) and PR #117 (#79), both merged 2026-12-02, and PR #130
-  (#102), merged 2026-12-04. Open: PRs #120 and #131.
+  (#102), merged 2026-12-04, and PR #120 (#59), merged 2026-12-13. Open: PR #131.
 - **Section drafts this report is built from:** `CAN_55_framing_and_claims_DRAFT.md`,
   `CAN_55_evaluation_method_and_results_DRAFT.md`, `CAN_55_user_testing_and_lessons_DRAFT.md`
   and `CAN_55_manual_research_protocol.md`.
