@@ -169,6 +169,11 @@ class MockStatCan:
     ) -> StatCanSeriesResult:
         raise NotImplementedError
 
+    async def get_data_by_reference_period(
+        self, vector_id: int | str, start: str, end: str | None = None
+    ) -> StatCanSeriesResult:
+        raise NotImplementedError
+
 
 class MockAnthropicMessages:
     def __init__(self, *responses: BetaMessage) -> None:

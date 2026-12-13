@@ -266,13 +266,21 @@ class PlanValidationError(ValueError):
 
 
 def validate_plan(
-    draft: PlanDraft, *, confirmed_vectors: Collection[str] | None = None
+    draft: PlanDraft,
+    *,
+    confirmed_vectors: Collection[str] | None = None,
+    published: Mapping[str, tuple[str, str]] | None = None,
 ) -> QueryPlan:
     """Check a draft against the registry and return an executable ``QueryPlan``.
 
     ``confirmed_vectors`` is the set of StatCan vector IDs the planner's discovery calls returned;
     when given, any other vector is rejected (a well-formed guess would fetch the wrong series).
     ``None`` skips the check for plans that were not discovered by a model.
+
+    ``published`` maps a StatCan vector to the first and last reference periods that have a
+    published value (``YYYY-MM-DD``, as ``lookup_series`` found them). A fetch whose whole range
+    falls outside them is rejected, so a question about a period the series doesn't cover is
+    declined instead of failing at fetch time (#59, GT-15).
 
     Raises ``PlanValidationError`` listing every problem, so a planner can fix them in one turn.
     """
@@ -321,6 +329,10 @@ def validate_plan(
                     f"{label}: vector {source} was not returned by lookup_series in this "
                     "conversation; look it up before using it"
                 )
+            if isinstance(parsed, FetchStatCanArgs) and published and source in published:
+                problem = _outside_published(source, parsed.start, parsed.end, published[source])
+                if problem:
+                    problems.append(f"{label}: {problem}")
             filled[parsed.into] = source
         else:
             reads = _reads(parsed, spec)
@@ -385,6 +397,19 @@ def _last_day(period: str) -> str:
     year = int(parts[0])
     month = int(parts[1]) if len(parts) == 2 else 12
     return f"{year:04d}-{month:02d}-{calendar.monthrange(year, month)[1]:02d}"
+
+
+def _outside_published(vector: str, start: str, end: str, published: tuple[str, str]) -> str | None:
+    """Why a fetch from ``start`` to ``end`` can't return a published value, or None."""
+    first, last = published
+    lo, hi = period_bounds(start, end)  # guardrail 8: full dates on both sides
+    if hi >= first and lo <= last:
+        return None
+    return (
+        f"vector {vector} has no published value between {lo} and {hi}; its published values "
+        f"run from {first} to {last}. If the question asks for that period, call decline and "
+        "say when the series starts or ends; do not fetch a different period instead"
+    )
 
 
 def _check_order(start: str, end: str) -> None:

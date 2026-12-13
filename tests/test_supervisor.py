@@ -10,7 +10,7 @@ import json
 import tempfile
 from collections.abc import AsyncGenerator, Sequence
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Final, cast
 
 import anthropic
 import httpx
@@ -1336,3 +1336,156 @@ async def test_planner_search_reaches_archived_mortality_tables_for_h2() -> None
     system = json.dumps(client.messages.requests[0]["system"])
     assert "A table marked archived is official data" in system
     assert "Search for the measure" in system
+
+
+# --- #59: decline a period outside the series' published range (GT-15) ----------------------
+
+GT15_QUESTION = "What was the average two-bedroom rent in the Toronto CMA in 1985?"
+GT15_LOOKUP = {"table_id": "34-10-0133-01", "coordinate": "125.3.3"}
+GT15_REASON = "CMHC average two-bedroom rent for the Toronto CMA starts in 1992; there is no 1985"
+
+
+def gt15_draft(start: str, end: str) -> PlanDraft:
+    return draft(
+        ("fetch_statcan_vector", {"vector_id": "v3823103", "start": start, "end": end}),
+        ("calendar_year_aggregation", {"agg_func": "AVG"}),
+        objective="Toronto CMA average two-bedroom rent",
+    )
+
+
+def rent_series() -> StatCanSeriesResult:
+    """v3823103 as WDS serves it: "not available" points from 1987, values from 1992."""
+    empty = tuple(
+        Observation(f"{y}-01-01", None, 0, "2014-09-18T08:30", 0, 12, 1, 0)
+        for y in range(1987, 1992)
+    )
+    valued = tuple(
+        Observation(f"{y}-01-01", 755.0 + 20 * (y - 1992), 0, "2026-01-29T08:30", 0, 12, 0, 0)
+        for y in range(1992, 2026)
+    )
+    return StatCanSeriesResult(
+        product_id=34100133,
+        coordinate="125.3.3.0.0.0.0.0.0.0",
+        vector_id=3823103,
+        title_en="CMHC average rent for areas with a population of 10,000 and over",
+        title_fr=None,
+        frequency_code=12,
+        unit="Dollars",
+        observations=empty + valued,
+        fetched_at="2026-12-02T00:00:00+00:00",
+        series_title_en="Toronto; Row and apartment structures of three units and over; "
+        "Two bedroom units",
+    )
+
+
+class RangedStatCan(FakeStatCan):
+    """FakeStatCan with each table's own date range, as WDS cube metadata gives it."""
+
+    RANGES: Final = {
+        34100133: ("1987-01-01", "2025-01-01"),
+        34100154: ("2024-01-01", "2025-12-01"),
+    }
+
+    def __init__(self) -> None:
+        super().__init__(starts_series(), rent_series())
+
+    async def get_cube_metadata(self, product_id: int | str) -> CubeMetadata:
+        pid = int(str(product_id).replace("-", "")[:8])
+        start, end = self.RANGES[pid]
+        return CubeMetadata(pid, None, "table", None, start, end, None, 6, "Monthly", ())
+
+    async def get_data_from_cube(
+        self, product_id: int | str, coordinate: str, latest_n: int = 1
+    ) -> StatCanSeriesResult:
+        pid = int(str(product_id).replace("-", "")[:8])
+        return next(s for s in self.by_vector.values() if s.product_id == pid)
+
+
+def test_a_fetch_outside_the_published_range_is_rejected() -> None:
+    published = {"v3823103": ("1992-01-01", "2025-01-01")}
+    with pytest.raises(PlanValidationError) as raised:
+        validate_plan(gt15_draft("1985", "1985"), published=published)
+    (problem,) = raised.value.problems
+    assert "no published value between 1985-01-01 and 1985-12-31" in problem
+    assert "run from 1992-01-01 to 2025-01-01" in problem and "call decline" in problem
+
+    with pytest.raises(PlanValidationError, match="between 2027-01-01 and 2027-12-31"):
+        validate_plan(gt15_draft("2027", "2027"), published=published)
+
+    # Guardrail 8: "1992" ends on 1992-12-31, so it covers the first value on 1992-01-01.
+    assert validate_plan(gt15_draft("1990", "1992"), published=published)
+    assert validate_plan(gt15_draft("2024-06", "2026"), published=published)
+    assert validate_plan(gt15_draft("1985", "1985"))  # no range known: not checked
+
+
+async def test_planner_declines_gt15_after_a_fetch_before_the_series_starts() -> None:
+    """#59: lookup_series reports the first value (1992, not the 1987 placeholders), the
+    1985 plan is rejected with the range, and the planner declines."""
+    statcan = RangedStatCan()
+    client = FakeClient(
+        message(tool_use("t1", "lookup_series", GT15_LOOKUP)),
+        message(tool_use("t2", "submit_plan", submit(gt15_draft("1985", "1985")))),
+        message(tool_use("t3", "decline", {"reason": GT15_REASON})),
+    )
+    planner = ClaudePlanner(cast(AsyncAnthropic, client), statcan, max_turns=6)
+    result = await planner.plan(GT15_QUESTION)
+
+    assert result.plan is None and result.declined_reason == GT15_REASON
+    lookup = json.loads(client.messages.requests[1]["messages"][-1]["content"][0]["content"])
+    assert (lookup["first_reference_period"], lookup["latest_reference_period"]) == (
+        "1992-01-01",
+        "2025-01-01",
+    )
+    assert statcan.calls == [("3823103", "1987-01-01", "2025-01-01")]  # the table's own range
+    feedback = client.messages.requests[2]["messages"][-1]["content"][0]
+    assert feedback["is_error"] and "run from 1992-01-01 to 2025-01-01" in feedback["content"]
+    assert [r.outcome for r in result.audit] == ["ok", "rejected", "ok"]
+
+
+def test_prompt_declines_periods_outside_the_published_range() -> None:
+    prompt = SYSTEM_PROMPT.format(tool_catalog=_tool_catalog())
+    assert "first_reference_period" in prompt
+    assert "do not fetch a\n  nearby period instead" in prompt
+
+
+async def test_graph_declines_gt15_then_answers_gt05_on_the_same_thread(
+    saver: AsyncSqliteSaver,
+) -> None:
+    """#59 / Rule 26: GT-15 ends in a decline through the real planner, and the next question
+    on the thread plans, fetches and verifies inside its published range."""
+    statcan = RangedStatCan()
+    client = FakeClient(
+        message(tool_use("t1", "lookup_series", GT15_LOOKUP)),
+        message(tool_use("t2", "submit_plan", submit(gt15_draft("1985", "1985")))),
+        message(tool_use("t3", "decline", {"reason": GT15_REASON})),
+        message(
+            tool_use("t4", "lookup_series", {"table_id": "34-10-0154-01", "coordinate": "23.1.1"})
+        ),
+        message(tool_use("t5", "submit_plan", submit(GT05_DRAFT))),
+    )
+    planner = ClaudePlanner(cast(AsyncAnthropic, client), statcan, max_turns=6)
+    app = build_agent_graph(planner=planner, statcan=statcan, valet=FakeValet(), checkpointer=saver)
+    config = {"configurable": {"thread_id": "gt15"}}
+
+    out = await app.ainvoke(
+        {"session_id": "s", "thread_id": "gt15", "messages": (user(GT15_QUESTION),)}, config
+    )
+    assert out["plan"] is None
+    assert out["messages"][-1].content == f"Declined: {GT15_REASON}"
+    assert not out.get("sql_artifacts")  # nothing was fetched for 1985
+
+    out = await app.ainvoke({"messages": (user(GT05_QUESTION),)}, config)
+    totals = {r["cal_year"]: r["aggregated_total"] for r in out["sql_artifacts"][-1].rows}
+    assert totals == {"2025": 26087.0, "2024": 37718.0}
+    assert out["verification"]["passed"] is True
+    assert [m.content for m in out["messages"] if m.role == MessageRole.USER] == [
+        GT15_QUESTION,
+        GT05_QUESTION,
+    ]  # the reducer appended the second turn
+
+    history = [snapshot async for snapshot in app.aget_state_history(config)]
+    assert len(history) >= 4
+    first_turn = next(s for s in reversed(history) if s.values.get("messages"))
+    assert first_turn.values["messages"][0].content == GT15_QUESTION
+    restored = (await app.aget_state(config)).values
+    assert restored["token_budget"].prompt_tokens_used == 5000  # five planner turns
