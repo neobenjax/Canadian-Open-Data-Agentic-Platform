@@ -1,7 +1,7 @@
 # Can an AI assistant give exact, traceable answers from Canadian official statistics?
 
 **CAN-55 case study: manual research, general AI assistants and the CanData agent.**
-Samir and Yassir · status as of 2026-12-13
+Samir and Yassir · status as of 2026-12-21
 
 Every number in this report comes from a committed run file, report or official table, listed
 under [Sources](#10-sources). Where something was not measured, the report says so.
@@ -183,12 +183,11 @@ These fixes merged after the run. **None has been re-run with the live planner**
 | Four right answers ended in a failed spread step (#112) | PR #115: a spread can compare the two changes, and a failed step no longer hides the verified steps before it | 2026-12-02 | The four plans run through the real graph against live StatCan, with the planner step scripted: all four verified 2 of 2 |
 | GT-09 used all 12 turns and showed a raw error (#79) | PR #117: one plain line, a stop on a repeated rejected call, and a prompt rule to decline mixed reference years | 2026-12-02 | Offline tests; GT-09 not yet re-run with a live model |
 | GT-15 asked for a year before the series starts and failed at fetch time (#59) | PR #120: the planner sees each series' first and last published values, and a fetch outside them is rejected, so the decline names 1992 | 2026-12-13 | Offline graph test: GT-15 declines, then GT-05 is answered on the same thread; not yet re-run with a live model |
+| "Verified" covered the cited series, not the values used or the calculation (#116) | PR #131: every input value is checked against the publisher and each result is recomputed before the page says "verified" | 2026-12-21 | Offline graph test: a changed result and a changed input both fail verification; not yet re-run with a live model |
 
-Still open on 2026-12-13:
+Still open on 2026-12-21:
 - **GT-05's missing prior year:** the warning works; the planner still doesn't always load
   both years.
-- **Checking the calculation, not only the series:** PR #131 (open) checks every input value
-  against the publisher and recomputes each result before the page says "verified".
 
 ### 4.4 The agent with fixed plans (CAN-41 harness, 2026-11-04)
 
@@ -244,8 +243,8 @@ The most useful findings came from AI-played researchers using the live agent (a
 
 In each case the cited series matched the publisher. The banner checked the sources, not
 whether the answer was complete or the calculation right. That is the main lesson of this
-study: **verifying citations is necessary but not sufficient.** PR #131 (open) narrows the
-gap: it checks every input value against the publisher and recomputes each result, so it
+study: **verifying citations is necessary but not sufficient.** PR #131 (merged 2026-12-21)
+narrows the gap: it checks every input value against the publisher and recomputes each result, so it
 catches a result changed after it was computed and inputs that differ from the publisher's. It
 doesn't catch a wrong method for the question. Recomputing repeats the same recipe, so the
 -150.8 case would still pass; PR #107's rate checks and `real_wage_change` recipe address that one.
@@ -257,7 +256,7 @@ on 2026-11-26.
 
 Other findings, all tracked in the repository:
 
-| Finding | Issue | State on 2026-12-13 |
+| Finding | Issue | State on 2026-12-21 |
 |---|---|---|
 | A question in French answered in English; an axis labelled "percentage points" for years | #102 | Closed by PR #130 (2026-12-04): the page says the reply is in English and shows French series titles; the axis is labelled by the input unit |
 | No plain-language answer line above the tables | #80 | Open |
@@ -303,13 +302,14 @@ Other findings, all tracked in the repository:
 ## 8. What we'd do next
 
 1. Re-run all 15 questions with the live planner on current `main`, with the CAN-41 harness
-   (`run_agent_evals.py run`), to measure the effect of PRs #115 and #117 and get Tier 1
+   (`run_agent_evals.py run`), to measure the effect of PRs #115, #117, #120 and #131 and get Tier 1
    scores for the full set.
 2. Time two or three people from outside the project on GT-01, GT-05 and GT-12, using the
    protocol.
 3. Record token cost per question in the harness.
-4. Merge PR #131, so "verified" also means every input matched the publisher and each result
-   was recomputed from them. It still won't mean the method fits the question.
+4. Check that the method fits the question. Since PR #131, "verified" also means every input
+   matched the publisher and each result was recomputed from them, but not that the right
+   calculation was chosen.
 
 ## 9. Reproduce
 
@@ -339,8 +339,8 @@ uv run python collaboration/benchmarks/run_agent_evals.py run
   (CAN-41, PR #64).
 - **Pilot and researcher sessions:** `collaboration/user-testing/pilot_results.md` and
   `collaboration/user-testing/researcher_sessions_results.md`.
-- **Fixes since the run:** PR #115 (#112) and PR #117 (#79), both merged 2026-12-02, and PR #130
-  (#102), merged 2026-12-04, and PR #120 (#59), merged 2026-12-13. Open: PR #131.
+- **Fixes since the run:** PR #115 (#112) and PR #117 (#79), both merged 2026-12-02; PR #130 (#102),
+  merged 2026-12-04; PR #120 (#59), merged 2026-12-13; and PR #131 (#116), merged 2026-12-21.
 - **Section drafts this report is built from:** `CAN_55_framing_and_claims_DRAFT.md`,
   `CAN_55_evaluation_method_and_results_DRAFT.md`, `CAN_55_user_testing_and_lessons_DRAFT.md`
   and `CAN_55_manual_research_protocol.md`.
